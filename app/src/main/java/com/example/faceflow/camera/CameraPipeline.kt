@@ -87,7 +87,7 @@ class CameraPipeline(
 
                 val bitmap = imageProxy.toBitmap()
                 val rotationDegrees = imageProxy.imageInfo.rotationDegrees
-                faceAnalyzer.analyze(bitmap, rotationDegrees)
+                faceAnalyzer.analyze(bitmap, rotationDegrees, isFrontCamera = true)
             } catch (t: Throwable) {
                 Log.e(TAG, "Error analyzing camera frame", t)
             } finally {

@@ -1,6 +1,5 @@
 package com.example.faceflow.gestures.detectors
 
-import com.example.faceflow.gestures.Calibration
 import com.example.faceflow.gestures.GestureType
 import com.example.faceflow.vision.FaceSignals
 import org.junit.Assert.assertEquals
@@ -13,6 +12,7 @@ class EyebrowRaiseDetectorTest {
         browInnerUp: Float = 0f,
         browOuterUpLeft: Float = 0f,
         browOuterUpRight: Float = 0f,
+        yaw: Float = 0f,
         faceFound: Boolean = true,
         timestampMs: Long = 0L
     ) = FaceSignals(
@@ -21,6 +21,7 @@ class EyebrowRaiseDetectorTest {
             EyebrowRaiseDetector.BLENDSHAPE_BROW_OUTER_UP_LEFT to browOuterUpLeft,
             EyebrowRaiseDetector.BLENDSHAPE_BROW_OUTER_UP_RIGHT to browOuterUpRight
         ),
+        yaw = yaw,
         faceFound = faceFound,
         timestampMs = timestampMs
     )
@@ -36,64 +37,87 @@ class EyebrowRaiseDetectorTest {
 
     @Test
     fun `brief twitch shorter than hold time does not trigger`() {
-        val detector = EyebrowRaiseDetector(Calibration(holdDurationMs = 150L))
+        val detector = EyebrowRaiseDetector()
 
-        assertNull(detector.detect(signals(browInnerUp = 0.65f, browOuterUpLeft = 0.50f, browOuterUpRight = 0.50f, timestampMs = 100L)))
-        assertNull(detector.detect(signals(browInnerUp = 0.65f, browOuterUpLeft = 0.50f, browOuterUpRight = 0.50f, timestampMs = 200L)))
-        // Drops below threshold before 150ms hold completes
-        assertNull(detector.detect(signals(browInnerUp = 0.10f, timestampMs = 260L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 100L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 150L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.10f, timestampMs = 190L)))
     }
 
     @Test
-    fun `sustained eyebrow raise fires once and respects hysteresis`() {
-        val detector = EyebrowRaiseDetector(
-            Calibration(
-                browBaseline = 0f,
-                browTriggerDelta = 0.32f,
-                browReleaseDelta = 0.16f,
-                holdDurationMs = 150L
-            )
-        )
+    fun `clear browInnerUp raise fires directly after 80 ms without outer brows`() {
+        val detector = EyebrowRaiseDetector()
 
-        // Start raising eyebrows
-        assertNull(detector.detect(signals(browInnerUp = 0.60f, browOuterUpLeft = 0.45f, browOuterUpRight = 0.45f, timestampMs = 1000L)))
-        // Still below 150 ms hold
-        assertNull(detector.detect(signals(browInnerUp = 0.60f, browOuterUpLeft = 0.45f, browOuterUpRight = 0.45f, timestampMs = 1100L)))
-        // Hold reached (>= 150 ms) -> fires
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 1000L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 1070L)))
         assertEquals(
             GestureType.EYEBROW_RAISE,
-            detector.detect(signals(browInnerUp = 0.60f, browOuterUpLeft = 0.45f, browOuterUpRight = 0.45f, timestampMs = 1150L))
+            detector.detect(signals(browInnerUp = 0.85f, timestampMs = 1080L))
         )
+    }
 
-        // Continuing to hold does NOT fire again
-        assertNull(detector.detect(signals(browInnerUp = 0.70f, browOuterUpLeft = 0.55f, browOuterUpRight = 0.55f, timestampMs = 1500L)))
+    @Test
+    fun `holding eyebrows raised never double-fires over multiple seconds`() {
+        val detector = EyebrowRaiseDetector()
 
-        // Dropping to 0.25 (below 0.32 trigger, but still above 0.16 release) does NOT reset hysteresis
-        assertNull(detector.detect(signals(browInnerUp = 0.25f, browOuterUpLeft = 0.20f, browOuterUpRight = 0.20f, timestampMs = 1600L)))
-        assertNull(detector.detect(signals(browInnerUp = 0.65f, browOuterUpLeft = 0.50f, browOuterUpRight = 0.50f, timestampMs = 1800L)))
-
-        // Dropping below release threshold resets detector
-        assertNull(detector.detect(signals(browInnerUp = 0.05f, timestampMs = 1900L)))
-
-        // Next full raise triggers again
-        assertNull(detector.detect(signals(browInnerUp = 0.60f, browOuterUpLeft = 0.45f, browOuterUpRight = 0.45f, timestampMs = 2000L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 0L)))
         assertEquals(
             GestureType.EYEBROW_RAISE,
-            detector.detect(signals(browInnerUp = 0.60f, browOuterUpLeft = 0.45f, browOuterUpRight = 0.45f, timestampMs = 2160L))
+            detector.detect(signals(browInnerUp = 0.85f, timestampMs = 80L))
+        )
+
+        for (t in 160L..3000L step 80L) {
+            assertNull(detector.detect(signals(browInnerUp = 0.80f, timestampMs = t)))
+        }
+    }
+
+    @Test
+    fun `respects browInnerUp hysteresis and re-arms below 0_25`() {
+        val detector = EyebrowRaiseDetector()
+
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 0L)))
+        assertEquals(
+            GestureType.EYEBROW_RAISE,
+            detector.detect(signals(browInnerUp = 0.85f, timestampMs = 80L))
+        )
+
+        assertNull(detector.detect(signals(browInnerUp = 0.30f, timestampMs = 160L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 240L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 320L)))
+
+        assertNull(detector.detect(signals(browInnerUp = 0.20f, timestampMs = 400L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 480L)))
+        assertEquals(
+            GestureType.EYEBROW_RAISE,
+            detector.detect(signals(browInnerUp = 0.85f, timestampMs = 560L))
+        )
+    }
+
+    @Test
+    fun `only extreme simultaneous head turn suppresses eyebrow raise`() {
+        val detector = EyebrowRaiseDetector()
+
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, yaw = 30f, timestampMs = 0L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, yaw = 30f, timestampMs = 100L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, yaw = 30f, timestampMs = 180L)))
+
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, yaw = 18f, timestampMs = 240L)))
+        assertEquals(
+            GestureType.EYEBROW_RAISE,
+            detector.detect(signals(browInnerUp = 0.85f, yaw = 18f, timestampMs = 320L))
         )
     }
 
     @Test
     fun `losing face resets holding state`() {
-        val detector = EyebrowRaiseDetector(Calibration(holdDurationMs = 150L))
+        val detector = EyebrowRaiseDetector()
 
-        assertNull(detector.detect(signals(browInnerUp = 0.60f, browOuterUpLeft = 0.50f, browOuterUpRight = 0.50f, timestampMs = 100L)))
-        assertNull(detector.detect(signals(faceFound = false, timestampMs = 200L)))
-        // Needs a fresh 150 ms hold after face returns
-        assertNull(detector.detect(signals(browInnerUp = 0.60f, browOuterUpLeft = 0.50f, browOuterUpRight = 0.50f, timestampMs = 300L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 100L)))
+        assertNull(detector.detect(signals(faceFound = false, timestampMs = 150L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 200L)))
         assertEquals(
             GestureType.EYEBROW_RAISE,
-            detector.detect(signals(browInnerUp = 0.60f, browOuterUpLeft = 0.50f, browOuterUpRight = 0.50f, timestampMs = 450L))
+            detector.detect(signals(browInnerUp = 0.85f, timestampMs = 280L))
         )
     }
 }

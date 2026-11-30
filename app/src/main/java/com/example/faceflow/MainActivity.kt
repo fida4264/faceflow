@@ -32,6 +32,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +46,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.faceflow.overlay.BubbleState
 import com.example.faceflow.service.FaceControlService
 import com.example.faceflow.ui.theme.FaceFlowTheme
 
@@ -73,6 +75,7 @@ private fun FaceFlowSetupScreen(modifier: Modifier = Modifier) {
 
     var hasCameraPermission by remember { mutableStateOf(hasCameraPermission(context)) }
     var isAccessibilityEnabled by remember { mutableStateOf(isFaceControlServiceEnabled(context)) }
+    val serviceStatus by FaceControlService.status.collectAsState()
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -104,7 +107,7 @@ private fun FaceFlowSetupScreen(modifier: Modifier = Modifier) {
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = "Control any app hands-free with facial gestures. Raise your eyebrows to scroll to the next video or page.",
+            text = "Control any app hands-free with face and head gestures.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -125,8 +128,8 @@ private fun FaceFlowSetupScreen(modifier: Modifier = Modifier) {
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "• Camera: Used to detect eyebrow raises in real time using the front camera. All frames stay on your device and are never saved or sent anywhere.\n" +
-                        "• Accessibility Service: Used only to show the floating ON/PAUSE bubble and perform scroll gestures in other apps.",
+                    text = "• Camera: Used to detect facial expressions and head movements in real time using the front camera. All frames stay on your device and are never saved or sent anywhere.\n" +
+                        "• Accessibility Service: Used only to show the floating ON/PAUSE bubble and perform scroll/swipe gestures in other apps.",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -157,6 +160,35 @@ private fun FaceFlowSetupScreen(modifier: Modifier = Modifier) {
             }
         )
 
+        val canControlOverlay = hasCameraPermission && isAccessibilityEnabled && serviceStatus.isServiceConnected
+        val overlayStatusText = when {
+            !hasCameraPermission || !isAccessibilityEnabled -> "Setup required"
+            !serviceStatus.isServiceConnected -> "Connecting…"
+            serviceStatus.isOverlayEnabled && serviceStatus.bubbleState == BubbleState.ACTIVE -> "ON (Active)"
+            serviceStatus.isOverlayEnabled -> "ON (Paused)"
+            else -> "OFF (Hidden)"
+        }
+        val overlayButtonLabel = when {
+            !canControlOverlay -> "Complete Steps 1 & 2 First"
+            serviceStatus.isOverlayEnabled -> "Turn FaceFlow OFF"
+            else -> "Turn FaceFlow ON"
+        }
+
+        SetupStepCard(
+            title = "3. FaceFlow Control",
+            statusText = overlayStatusText,
+            isReady = serviceStatus.isOverlayEnabled,
+            buttonLabel = overlayButtonLabel,
+            buttonEnabled = canControlOverlay,
+            onClick = {
+                if (serviceStatus.isOverlayEnabled) {
+                    FaceControlService.turnOff()
+                } else {
+                    FaceControlService.turnOn()
+                }
+            }
+        )
+
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -168,10 +200,14 @@ private fun FaceFlowSetupScreen(modifier: Modifier = Modifier) {
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "1. Grant Camera permission above.\n" +
-                        "2. Open Accessibility Settings → Installed apps → FaceFlow Hands-Free Control → turn On.\n" +
-                        "3. A floating PAUSE bubble will appear. Drag it anywhere, then tap it to turn ON.\n" +
-                        "4. Open Instagram Reels or YouTube Shorts and raise your eyebrows to scroll!",
+                    text = "1. Grant Camera permission and enable the Accessibility Service above (the bubble stays hidden until you turn FaceFlow ON).\n" +
+                        "2. Tap \"Turn FaceFlow ON\" above to show the floating bubble and start tracking.\n" +
+                        "3. Tap the bubble anytime to pause/resume; turn OFF above or swipe FaceFlow from Recent Apps to hide the bubble and stop the camera.\n" +
+                        "4. Gestures:\n" +
+                        "   • Raise eyebrows → Scroll down\n" +
+                        "   • Nod head down → Scroll up\n" +
+                        "   • Turn head left & back → Swipe left\n" +
+                        "   • Turn head right & back → Swipe right",
                     style = MaterialTheme.typography.bodySmall
                 )
             }

@@ -1,84 +1,27 @@
 package com.example.faceflow.gestures.detectors
 
 import com.example.faceflow.gestures.Calibration
-import com.example.faceflow.gestures.GestureDetector
 import com.example.faceflow.gestures.GestureType
 import com.example.faceflow.vision.FaceSignals
+import kotlin.math.abs
 
 /**
- * Detects an intentional eyebrow raise using MediaPipe brow blendshapes.
+ * Detects an intentional eyebrow raise from the browInnerUp blendshape.
  * Pure Kotlin (no Android imports) for fast JVM unit testing.
  */
 class EyebrowRaiseDetector(
     private val calibration: Calibration = Calibration()
-) : GestureDetector {
+) : ThresholdHoldDetector(
+    gesture = GestureType.EYEBROW_RAISE,
+    triggerThreshold = calibration.browTriggerDelta,
+    releaseThreshold = calibration.browReleaseDelta,
+    holdDurationMs = calibration.holdDurationMs
+) {
+    override fun measure(signals: FaceSignals): Float =
+        signals.blendshapes[BLENDSHAPE_BROW_INNER_UP] ?: 0f
 
-    private enum class State {
-        IDLE,
-        HOLDING,
-        TRIGGERED
-    }
-
-    private var state: State = State.IDLE
-    private var holdStartMs: Long = 0L
-
-    override fun detect(signals: FaceSignals): GestureType? {
-        if (!signals.faceFound) {
-            reset()
-            return null
-        }
-
-        val score = computeBrowScore(signals.blendshapes)
-        val triggerThreshold = calibration.browBaseline + calibration.browTriggerDelta
-        val releaseThreshold = calibration.browBaseline + calibration.browReleaseDelta
-
-        return when (state) {
-            State.IDLE -> {
-                if (score >= triggerThreshold) {
-                    if (calibration.holdDurationMs <= 0L) {
-                        state = State.TRIGGERED
-                        GestureType.EYEBROW_RAISE
-                    } else {
-                        state = State.HOLDING
-                        holdStartMs = signals.timestampMs
-                        null
-                    }
-                } else {
-                    null
-                }
-            }
-
-            State.HOLDING -> {
-                when {
-                    score < triggerThreshold -> {
-                        state = State.IDLE
-                        null
-                    }
-
-                    signals.timestampMs - holdStartMs >= calibration.holdDurationMs -> {
-                        state = State.TRIGGERED
-                        GestureType.EYEBROW_RAISE
-                    }
-
-                    else -> null
-                }
-            }
-
-            State.TRIGGERED -> {
-                // Require the brows to drop back below the lower release threshold (hysteresis)
-                // before another raise can be detected.
-                if (score <= releaseThreshold) {
-                    state = State.IDLE
-                }
-                null
-            }
-        }
-    }
-
-    override fun reset() {
-        state = State.IDLE
-        holdStartMs = 0L
-    }
+    override fun isSuppressed(signals: FaceSignals): Boolean =
+        abs(signals.yaw - calibration.yawBaseline) > calibration.crossAxisYawSuppressionDeg
 
     companion object {
         const val BLENDSHAPE_BROW_INNER_UP = "browInnerUp"

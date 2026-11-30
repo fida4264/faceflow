@@ -12,6 +12,7 @@ import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Wraps MediaPipe FaceLandmarker in LIVE_STREAM mode and emits [FaceSignals]
@@ -21,11 +22,19 @@ class FaceAnalyzer(
     private val context: Context,
     private val onSignals: (FaceSignals) -> Unit
 ) {
+    private data class FrameOrientation(
+        val rotationDegrees: Int,
+        val isFrontCamera: Boolean
+    )
+
     private val lock = Any()
     @Volatile
     private var faceLandmarker: FaceLandmarker? = null
     private var lastInputTimestampMs: Long = 0L
     private var lastDebugLogMs: Long = 0L
+    private val pendingOrientations = ConcurrentHashMap<Long, FrameOrientation>()
+    @Volatile
+    private var lastFrameOrientation = FrameOrientation(rotationDegrees = 0, isFrontCamera = true)
 
     fun start() {
         synchronized(lock) {
@@ -65,7 +74,7 @@ class FaceAnalyzer(
         }
     }
 
-    fun analyze(bitmap: Bitmap, rotationDegrees: Int) {
+    fun analyze(bitmap: Bitmap, rotationDegrees: Int, isFrontCamera: Boolean = true) {
         val landmarker = faceLandmarker ?: return
 
         // MediaPipe LIVE_STREAM requires strictly increasing timestamps in milliseconds.
@@ -77,6 +86,10 @@ class FaceAnalyzer(
         }
         lastInputTimestampMs = timestampMs
 
+        val orientation = FrameOrientation(rotationDegrees = rotationDegrees, isFrontCamera = isFrontCamera)
+        lastFrameOrientation = orientation
+        pendingOrientations[timestampMs] = orientation
+
         val mpImage = BitmapImageBuilder(bitmap).build()
         val imageOptions = ImageProcessingOptions.builder()
             .setRotationDegrees(rotationDegrees)
@@ -85,12 +98,17 @@ class FaceAnalyzer(
         try {
             landmarker.detectAsync(mpImage, imageOptions, timestampMs)
         } catch (t: Throwable) {
+            pendingOrientations.remove(timestampMs)
             Log.e(TAG, "FaceLandmarker.detectAsync failed", t)
         }
     }
 
     private fun handleResult(result: FaceLandmarkerResult) {
         val timestampMs = result.timestampMs()
+        val frameOrientation = pendingOrientations.remove(timestampMs) ?: lastFrameOrientation
+        if (pendingOrientations.size > MAX_PENDING_ORIENTATIONS) {
+            pendingOrientations.keys.removeIf { it <= timestampMs }
+        }
         val faceFound = result.faceLandmarks().isNotEmpty()
 
         val blendshapesMap: Map<String, Float> = if (faceFound && result.faceBlendshapes().isPresent) {
@@ -104,6 +122,22 @@ class FaceAnalyzer(
             emptyMap()
         }
 
+        val headPose = if (faceFound && result.facialTransformationMatrixes().isPresent) {
+            result.facialTransformationMatrixes().get().firstOrNull()
+                ?.let { matrix ->
+                    HeadPoseExtractor.fromTransformationMatrix(
+                        matrix = matrix,
+                        rotationDegrees = frameOrientation.rotationDegrees,
+                        isFrontCamera = frameOrientation.isFrontCamera
+                    )
+                }
+        } else {
+            null
+        }
+        val yaw = headPose?.yaw ?: 0f
+        val pitch = headPose?.pitch ?: 0f
+        val roll = headPose?.roll ?: 0f
+
         val now = SystemClock.uptimeMillis()
         if (now - lastDebugLogMs >= DEBUG_LOG_INTERVAL_MS) {
             lastDebugLogMs = now
@@ -116,10 +150,14 @@ class FaceAnalyzer(
                 TAG,
                 String.format(
                     Locale.US,
-                    "faceFound=%b browInnerUp=%.3f browOuterAvg=%.3f",
+                    "faceFound=%b rot=%d browInnerUp=%.3f browOuterAvg=%.3f yaw=%.1f pitch=%.1f roll=%.1f",
                     faceFound,
+                    frameOrientation.rotationDegrees,
                     browInnerUp,
-                    browOuterAvg
+                    browOuterAvg,
+                    yaw,
+                    pitch,
+                    roll
                 )
             )
         }
@@ -127,6 +165,9 @@ class FaceAnalyzer(
         onSignals(
             FaceSignals(
                 blendshapes = blendshapesMap,
+                yaw = yaw,
+                pitch = pitch,
+                roll = roll,
                 faceFound = faceFound,
                 timestampMs = timestampMs
             )
@@ -141,6 +182,7 @@ class FaceAnalyzer(
                 Log.w(TAG, "Error closing FaceLandmarker", t)
             } finally {
                 faceLandmarker = null
+                pendingOrientations.clear()
             }
         }
     }
@@ -149,5 +191,6 @@ class FaceAnalyzer(
         private const val TAG = "FaceFlow"
         private const val MODEL_ASSET_PATH = "face_landmarker.task"
         private const val DEBUG_LOG_INTERVAL_MS = 500L
+        private const val MAX_PENDING_ORIENTATIONS = 8
     }
 }

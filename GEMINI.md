@@ -8,7 +8,9 @@ An Android app that lets the user control **any app** (Instagram Reels, YouTube,
 - Turn head left/right → swipe left/right
 - More gestures and actions are added over time, so the gesture → action system must be **pluggable and user-configurable**.
 
-The user starts/pauses it from a small **floating bubble** that sits on top of every app and can be dragged to the screen edge.
+The user starts/pauses it from a small **floating bubble** that sits on top of every app and can be dragged to the screen edge. The floating bubble stays hidden when the Accessibility Service is first enabled, only appears when the user explicitly turns FaceFlow ON inside `MainActivity`, and automatically hides + stops the camera if the user swipes FaceFlow away from Recent Apps (`onTaskRemoved`).
+
+Planned for Phase 3.5 (after Settings & Calibration): **Face authentication**, allowing the user to enroll specific authorized faces locally so gestures only trigger for registered users.
 
 ## Tech stack (do not change without asking)
 - Language: **Kotlin** only. UI: **Jetpack Compose** (Material 3).
@@ -39,8 +41,9 @@ app/src/main/java/<package>/
              Calibration.kt               per-user baselines and thresholds
   actions/   ActionType.kt                enum (SCROLL_DOWN, SCROLL_UP, SWIPE_LEFT, SWIPE_RIGHT, BACK, HOME, RECENTS, PLAY_PAUSE, NONE)
              ActionExecutor.kt            turns ActionType into dispatchGesture / global action / media key
-  overlay/   BubbleController.kt          draggable bubble, states: OFF / ACTIVE / PAUSED / NO_FACE
-  settings/  SettingsRepository.kt        DataStore: mappings, sensitivities, cooldowns, calibration
+  overlay/   BubbleController.kt          draggable bubble, states: OFF / ACTIVE / PAUSED / NO_FACE (hidden until explicitly turned ON in MainActivity; hidden on task removal)
+  auth/      (Phase 3.5)                  on-device face enrollment & verification for authorized users
+  settings/  SettingsRepository.kt        DataStore: mappings, sensitivities, cooldowns, calibration, enrolled faces
   ui/        MainActivity + Compose screens: Onboarding, Home, Gesture mapping, Calibration, Settings
 res/xml/accessibility_service_config.xml   canPerformGestures="true"
 ```
@@ -62,6 +65,7 @@ res/xml/accessibility_service_config.xml   canPerformGestures="true"
 - Try MediaPipe GPU delegate, fall back to CPU.
 - Auto-pause analysis when the screen turns off, and show NO_FACE on the bubble if no face for 3 s.
 - Stop the camera completely when the user turns the feature OFF.
+- Keep the bubble hidden when `FaceControlService` first connects; only show it when the user turns FaceFlow ON inside `MainActivity`, and hide it + stop the camera in `onTaskRemoved`.
 
 ## Known risks — verify early, don't assume
 - Confirm the camera keeps running inside the AccessibilityService while other apps are in the foreground on **Android 14+** (test on a real phone). If it doesn't, report the exact error before trying workarounds.

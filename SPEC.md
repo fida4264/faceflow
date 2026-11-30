@@ -10,28 +10,44 @@ Vision: control any Android app hands-free with face and head gestures, started 
 - [x] Simple MainActivity: camera permission request + button that opens Accessibility Settings
 - [x] Floating bubble (accessibility overlay): tap = ACTIVE / PAUSED, draggable
 - [x] Camera + FaceAnalyzer running inside the service, emitting `FaceSignals`
-- [x] Eyebrow-raise detector with fixed threshold, hold time, hysteresis, 800 ms cooldown
+- [x] Eyebrow-raise detector using `browInnerUp >= 0.45` for 80 ms, re-arm below `0.25`, 550 ms cooldown
 - [x] Eyebrow raise → SCROLL_DOWN via `dispatchGesture`
 - [x] Debug log of `browInnerUp` value every ~0.5 s
 
 **Done when:** with Instagram Reels and YouTube Shorts open, raising eyebrows moves to the next video reliably, and normal talking/blinking does not trigger it.
 
 ## Phase 2 — Head gestures
-- [ ] Head pose (yaw, pitch, roll) from transformation matrix
-- [ ] HEAD_LEFT → SWIPE_LEFT, HEAD_RIGHT → SWIPE_RIGHT (fire on turn-and-return)
-- [ ] NOD_UP → SCROLL_UP
-- [ ] Unit tests for each detector
+- [x] Head pose (yaw, pitch, roll) from transformation matrix
+- [x] HEAD_LEFT → SWIPE_LEFT, HEAD_RIGHT → SWIPE_RIGHT (fire immediately after 80 ms hold, no return required)
+- [x] NOD_DOWN → SCROLL_UP (positive pitch, 80 ms hold)
+- [x] Bubble lifecycle control: stay hidden when Accessibility Service is first enabled, show only when turned ON inside MainActivity, and auto-hide + stop camera on `onTaskRemoved`
+- [x] Unit tests for each detector
 
-**Done when:** you can swipe between Instagram tabs/stories and go back up a feed using only head movements.
+**Done when:** you can swipe between Instagram tabs/stories and go back up a feed using only head movements, and the floating bubble only appears when explicitly turned ON inside the app and cleans up if the app is swiped away from Recent Apps.
+
+## Phase 2.5 — Look-away auto-pause
+- [x] `TOGGLE_PLAY_PAUSE` action: 50 ms tap at screen centre for Reels, Shorts and standard video players
+- [x] `LookAwayDetector` emits pause after 1200 ms without a face and resume after 250 ms with a face
+- [x] Look-away state resets whenever tracking is paused or turned OFF
+- [x] Unit tests for look-away pause/resume, thresholds, hysteresis and cooldown
+
+**Done when:** looking away pauses the current video and looking back at the camera resumes it, without triggering repeated toggles.
 
 ## Phase 3 — Customisation
 - [ ] DataStore settings: gesture → action mapping, per-gesture sensitivity, cooldown
 - [ ] Gesture mapping screen (pick action for each gesture, or NONE)
 - [ ] Calibration screen: neutral face for 3 s, then "raise eyebrows 3 times", "turn head left/right" → saves baselines/thresholds
 - [ ] Live preview screen showing current values + which gesture fired (for tuning)
-- [ ] Extra actions: BACK, HOME, RECENTS, PLAY_PAUSE
+- [ ] Extra user-configurable actions: BACK, HOME, RECENTS, PLAY_PAUSE (TOGGLE_PLAY_PAUSE is already used by Phase 2.5)
 
 **Done when:** a different person can calibrate and use it without code changes.
+
+## Phase 3.5 — Face authentication
+- [ ] On-device face enrollment for specific authorized users (stored locally, never sent off-device)
+- [ ] Gate gesture recognition/dispatch on matching an enrolled face so gestures only trigger for registered users
+- [ ] Manage enrolled faces in Settings (enroll, add, remove authorized profiles)
+
+**Done when:** gestures only trigger when an enrolled user's face is recognized, and unrecognized faces are ignored.
 
 ## Phase 4 — Polish & battery
 - [ ] ~15 fps cap, GPU delegate with CPU fallback
