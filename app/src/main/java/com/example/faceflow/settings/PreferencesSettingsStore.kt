@@ -2,10 +2,13 @@ package com.example.faceflow.settings
 
 import android.content.Context
 
-class PreferencesSettingsStore(context: Context) : SettingsStore {
+class PreferencesSettingsStore(
+    context: Context,
+    preferencesName: String = PREFERENCES_NAME
+) : SettingsStore {
 
     private val preferences = context.applicationContext.getSharedPreferences(
-        PREFERENCES_NAME,
+        preferencesName,
         Context.MODE_PRIVATE
     )
 

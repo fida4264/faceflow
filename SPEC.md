@@ -44,9 +44,9 @@ Vision: control any Android app hands-free with face and head gestures, started 
 **Done when:** a different person can calibrate and use it without code changes.
 
 ## Phase 3.5 — Face authentication
-- [ ] On-device face enrollment for specific authorized users (stored locally, never sent off-device)
-- [ ] Gate gesture recognition/dispatch on matching an enrolled face so gestures only trigger for registered users
-- [ ] Manage enrolled faces in Settings (enroll, add, remove authorized profiles)
+- [x] On-device face enrollment for specific authorized users (stored locally, never sent off-device)
+- [x] Gate gesture recognition/dispatch on matching an enrolled face so gestures only trigger for registered users
+- [x] Manage enrolled faces in Settings (enroll, add, remove authorized profiles)
 
 **Done when:** gestures only trigger when an enrolled user's face is recognized, and unrecognized faces are ignored.
 

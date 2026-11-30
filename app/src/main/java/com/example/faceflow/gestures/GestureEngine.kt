@@ -5,6 +5,9 @@ import com.example.faceflow.gestures.detectors.HeadLeftDetector
 import com.example.faceflow.gestures.detectors.HeadRightDetector
 import com.example.faceflow.gestures.detectors.LookAwayDetector
 import com.example.faceflow.gestures.detectors.NodDownDetector
+import com.example.faceflow.security.FaceAuthConfig
+import com.example.faceflow.security.FaceAuthGate
+import com.example.faceflow.security.FaceAuthState
 import com.example.faceflow.vision.FaceSignals
 import kotlin.math.abs
 
@@ -19,7 +22,8 @@ class GestureEngine(
     calibration: Calibration = Calibration(),
     detectors: List<GestureDetector>? = null,
     cooldownMs: Long = DEFAULT_COOLDOWN_MS,
-    lookAwayDetector: LookAwayDetector? = null
+    lookAwayDetector: LookAwayDetector? = null,
+    faceAuthConfig: FaceAuthConfig = FaceAuthConfig()
 ) {
     private var activeCalibration: Calibration = calibration
     private var detectors: List<GestureDetector> = detectors ?: createDetectors(calibration)
@@ -27,6 +31,8 @@ class GestureEngine(
     private var activeLookAwayDetector: LookAwayDetector = lookAwayDetector ?: LookAwayDetector(calibration)
     private var lookAwayEnabled: Boolean = true
     private var enabledGestureTypes: Set<GestureType> = DEFAULT_GESTURES.toSet()
+    private var currentFaceAuthConfig: FaceAuthConfig = faceAuthConfig
+    private var faceAuthGate = FaceAuthGate(faceAuthConfig)
 
     private var lastFiredTimestampMs: Long = NO_PREVIOUS_EVENT
 
@@ -42,7 +48,21 @@ class GestureEngine(
     var neutralPitchBaseline: Float = 0f
         private set
 
+    val authState: FaceAuthState
+        get() = faceAuthGate.state
+
+    val faceAuthMatchScore: Float
+        get() = faceAuthGate.lastMatchScore
+
     fun process(signals: FaceSignals): GestureEvent? {
+        // An unrecognized face must not reach any detector, including look-away.
+        if (!faceAuthGate.isGestureAllowed(signals)) {
+            resetBaselineState()
+            activeLookAwayDetector.reset()
+            detectors.forEach { it.reset() }
+            return null
+        }
+
         // Look-away must see every frame, even when the face is lost, and must not
         // consume the directional gesture cooldown.
         val isLookingAway = !signals.faceFound ||
@@ -146,12 +166,14 @@ class GestureEngine(
         newCalibration: Calibration,
         newCooldownMs: Long,
         enabledGestures: Set<GestureType>,
-        newLookAwayEnabled: Boolean
+        newLookAwayEnabled: Boolean,
+        faceAuthConfig: FaceAuthConfig = FaceAuthConfig()
     ) {
         activeCalibration = newCalibration
         activeCooldownMs = newCooldownMs.coerceAtLeast(0L)
         enabledGestureTypes = enabledGestures
         lookAwayEnabled = newLookAwayEnabled
+        currentFaceAuthConfig = faceAuthConfig
         detectors = createDetectors(newCalibration, enabledGestures)
         activeLookAwayDetector = LookAwayDetector(newCalibration)
         reset()
@@ -160,6 +182,7 @@ class GestureEngine(
     fun reset() {
         lastFiredTimestampMs = NO_PREVIOUS_EVENT
         resetBaselineState()
+        faceAuthGate.configure(currentFaceAuthConfig)
         activeLookAwayDetector.reset()
         detectors.forEach { it.reset() }
     }

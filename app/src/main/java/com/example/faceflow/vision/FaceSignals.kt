@@ -10,5 +10,6 @@ data class FaceSignals(
     val pitch: Float = 0f,
     val roll: Float = 0f,
     val faceFound: Boolean = false,
-    val timestampMs: Long = 0L
+    val timestampMs: Long = 0L,
+    val signature: FloatArray? = null
 )

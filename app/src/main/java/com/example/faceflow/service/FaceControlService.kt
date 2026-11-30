@@ -23,6 +23,9 @@ import com.example.faceflow.gestures.GestureEvent
 import com.example.faceflow.gestures.GestureType
 import com.example.faceflow.overlay.BubbleController
 import com.example.faceflow.overlay.BubbleState
+import com.example.faceflow.security.FaceAuthConfig
+import com.example.faceflow.security.FaceAuthRepository
+import com.example.faceflow.security.FaceAuthState
 import com.example.faceflow.settings.AppSettings
 import com.example.faceflow.settings.SettingsRepository
 import com.example.faceflow.vision.FaceAnalyzer
@@ -38,7 +41,8 @@ data class FaceServiceStatus(
     val isOverlayEnabled: Boolean = false,
     val bubbleState: BubbleState = BubbleState.OFF,
     val isPausedByApp: Boolean = false,
-    val foregroundPackage: String? = null
+    val foregroundPackage: String? = null,
+    val authState: FaceAuthState = FaceAuthState.DISABLED
 )
 
 /**
@@ -54,6 +58,7 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
         get() = lifecycleRegistry
 
     private lateinit var settingsRepository: SettingsRepository
+    private lateinit var faceAuthRepository: FaceAuthRepository
     private lateinit var actionExecutor: ActionExecutor
     private lateinit var gestureEngine: GestureEngine
     private lateinit var faceAnalyzer: FaceAnalyzer
@@ -61,7 +66,10 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
     private lateinit var bubbleController: BubbleController
 
     private var settingsJob: Job? = null
+    private var authJob: Job? = null
     private var currentSettings = AppSettings()
+    private var currentFaceAuthConfig = FaceAuthConfig()
+    private var currentAuthState = FaceAuthState.DISABLED
     private var foregroundPackage: String? = null
     private var isActive = false
     private var isOverlayVisible = false
@@ -82,9 +90,11 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
         lifecycleRegistry.currentState = Lifecycle.State.STARTED
 
         settingsRepository = AppContainer.settingsRepository(applicationContext)
+        faceAuthRepository = AppContainer.faceAuthRepository(applicationContext)
         currentSettings = settingsRepository.currentSettings
+        currentFaceAuthConfig = faceAuthRepository.currentConfig
         actionExecutor = ActionExecutor(this)
-        gestureEngine = GestureEngine()
+        gestureEngine = GestureEngine(faceAuthConfig = currentFaceAuthConfig)
         applySettings(currentSettings)
         faceAnalyzer = FaceAnalyzer(this) { signals ->
             mainHandler.post { handleFaceSignals(signals) }
@@ -110,16 +120,23 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
             settingsRepository.settings.collect { settings -> applySettings(settings) }
         }
 
+        authJob?.cancel()
+        authJob = lifecycleScope.launch {
+            faceAuthRepository.config.collect { config -> applyFaceAuth(config) }
+        }
+
         // Keep the floating bubble hidden until the user explicitly turns FaceFlow ON in MainActivity.
         isActive = false
         isOverlayVisible = false
         currentBubbleState = BubbleState.OFF
+        currentAuthState = gestureEngine.authState
         _status.value = FaceServiceStatus(
             isServiceConnected = true,
             isOverlayEnabled = false,
             bubbleState = BubbleState.OFF,
             isPausedByApp = isPausedByApp,
-            foregroundPackage = foregroundPackage
+            foregroundPackage = foregroundPackage,
+            authState = currentAuthState
         )
         Log.d(TAG, "FaceControlService connected; bubble stays hidden until turned ON")
     }
@@ -130,7 +147,8 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
             newCalibration = settings.toCalibration(),
             newCooldownMs = settings.cooldownMs,
             enabledGestures = settings.enabledGestureTypes,
-            newLookAwayEnabled = settings.lookAwayPauseEnabled
+            newLookAwayEnabled = settings.lookAwayPauseEnabled,
+            faceAuthConfig = currentFaceAuthConfig
         )
         updateForegroundRestriction()
         Log.d(
@@ -139,6 +157,34 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
                 "yaw=${settings.headYawThreshold}, pitch=${settings.headPitchThreshold}, " +
                 "hold=${settings.holdDurationMs}ms, cooldown=${settings.cooldownMs}ms"
         )
+    }
+
+    private fun applyFaceAuth(config: FaceAuthConfig) {
+        currentFaceAuthConfig = config
+        if (::gestureEngine.isInitialized) {
+            gestureEngine.configure(
+                newCalibration = currentSettings.toCalibration(),
+                newCooldownMs = currentSettings.cooldownMs,
+                enabledGestures = currentSettings.enabledGestureTypes,
+                newLookAwayEnabled = currentSettings.lookAwayPauseEnabled,
+                faceAuthConfig = config
+            )
+            syncAuthState()
+        }
+        Log.d(
+            TAG,
+            "Face auth configured: enabled=${config.enabled}, " +
+                "profiles=${config.profiles.size}, threshold=${"%.2f".format(config.threshold)}"
+        )
+    }
+
+    private fun syncAuthState() {
+        if (!::gestureEngine.isInitialized) return
+        val newState = gestureEngine.authState
+        if (newState == currentAuthState) return
+        currentAuthState = newState
+        publishStatus(effectiveBubbleState())
+        Log.d(TAG, "Face auth state: $newState")
     }
 
     private fun turnOnOverlay() {
@@ -152,6 +198,7 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
     private fun turnOffOverlay() {
         pauseTracking()
         isOverlayVisible = false
+        currentAuthState = FaceAuthState.DISABLED
         if (::bubbleController.isInitialized) {
             bubbleController.setState(BubbleState.OFF)
             bubbleController.hide()
@@ -211,6 +258,7 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
     private fun effectiveBubbleState(): BubbleState = when {
         !isOverlayVisible -> BubbleState.OFF
         !isActive || isPausedByApp -> BubbleState.PAUSED
+        currentAuthState == FaceAuthState.UNAUTHORIZED -> BubbleState.UNAUTHORIZED
         else -> BubbleState.ACTIVE
     }
 
@@ -224,7 +272,8 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
             isOverlayEnabled = isOverlayVisible,
             bubbleState = requestedBubbleState,
             isPausedByApp = isPausedByApp,
-            foregroundPackage = foregroundPackage
+            foregroundPackage = foregroundPackage,
+            authState = currentAuthState
         )
     }
 
@@ -232,7 +281,9 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
         _liveSignals.value = signals
         if (!isActive || isPausedByApp) return
 
-        val event = gestureEngine.process(signals) ?: return
+        val event = gestureEngine.process(signals)
+        syncAuthState()
+        if (event == null) return
         _lastGesture.value = event
         Log.d(TAG, "Gesture detected: ${event.gesture} at ${event.timestampMs} ms")
 
@@ -311,6 +362,7 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
     override fun onDestroy() {
         turnOffOverlay()
         settingsJob?.cancel()
+        authJob?.cancel()
         instance = null
         _status.value = FaceServiceStatus()
         if (::cameraPipeline.isInitialized) {

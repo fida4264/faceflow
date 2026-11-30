@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
+import com.example.faceflow.security.FaceLandmark
+import com.example.faceflow.security.FaceSignatureExtractor
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
@@ -109,7 +111,10 @@ class FaceAnalyzer(
         if (pendingOrientations.size > MAX_PENDING_ORIENTATIONS) {
             pendingOrientations.keys.removeIf { it <= timestampMs }
         }
-        val faceFound = result.faceLandmarks().isNotEmpty()
+        val landmarks = result.faceLandmarks().firstOrNull()
+            ?.map { landmark -> FaceLandmark(landmark.x(), landmark.y(), landmark.z()) }
+        val faceFound = landmarks?.isNotEmpty() == true
+        val signature = landmarks?.let { FaceSignatureExtractor.extract(it) }
 
         val blendshapesMap: Map<String, Float> = if (faceFound && result.faceBlendshapes().isPresent) {
             val categories = result.faceBlendshapes().get().firstOrNull().orEmpty()
@@ -169,7 +174,8 @@ class FaceAnalyzer(
                 pitch = pitch,
                 roll = roll,
                 faceFound = faceFound,
-                timestampMs = timestampMs
+                timestampMs = timestampMs,
+                signature = signature
             )
         )
     }

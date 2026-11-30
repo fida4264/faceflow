@@ -22,7 +22,8 @@ enum class BubbleState {
     OFF,
     ACTIVE,
     PAUSED,
-    NO_FACE
+    NO_FACE,
+    UNAUTHORIZED
 }
 
 /**
@@ -170,6 +171,11 @@ class BubbleController(
                 drawable.setColor(COLOR_OFF)
                 label.text = "OFF"
             }
+
+            BubbleState.UNAUTHORIZED -> {
+                drawable.setColor(COLOR_UNAUTHORIZED)
+                label.text = "LOCK"
+            }
         }
     }
 
@@ -216,6 +222,7 @@ class BubbleController(
         private const val COLOR_ACTIVE = 0xE62E7D32.toInt()
         private const val COLOR_PAUSED = 0xCC37474F.toInt()
         private const val COLOR_NO_FACE = 0xE6EF6C00.toInt()
+        private const val COLOR_UNAUTHORIZED = 0xE6FF8F00.toInt()
         private const val COLOR_OFF = 0xCC212121.toInt()
     }
 }
