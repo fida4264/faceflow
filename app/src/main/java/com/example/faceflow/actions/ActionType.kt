@@ -6,5 +6,8 @@ enum class ActionType {
     SWIPE_LEFT,
     SWIPE_RIGHT,
     TOGGLE_PLAY_PAUSE,
+    BACK,
+    HOME,
+    RECENTS,
     NONE
 }

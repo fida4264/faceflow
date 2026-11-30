@@ -14,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +30,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -48,6 +51,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.faceflow.overlay.BubbleState
 import com.example.faceflow.service.FaceControlService
+import com.example.faceflow.service.FaceServiceStatus
+import com.example.faceflow.ui.AppFilterScreen
+import com.example.faceflow.ui.CalibrationScreen
+import com.example.faceflow.ui.GestureSettingsScreen
+import com.example.faceflow.ui.LivePreviewScreen
 import com.example.faceflow.ui.theme.FaceFlowTheme
 
 class MainActivity : ComponentActivity() {
@@ -72,10 +80,13 @@ class MainActivity : ComponentActivity() {
 private fun FaceFlowSetupScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val repository = remember { AppContainer.settingsRepository(context.applicationContext) }
+    val settings by repository.settings.collectAsState()
+    val serviceStatus by FaceControlService.status.collectAsState()
 
     var hasCameraPermission by remember { mutableStateOf(hasCameraPermission(context)) }
     var isAccessibilityEnabled by remember { mutableStateOf(isFaceControlServiceEnabled(context)) }
-    val serviceStatus by FaceControlService.status.collectAsState()
+    var selectedTab by remember { mutableStateOf(0) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -95,17 +106,79 @@ private fun FaceFlowSetupScreen(modifier: Modifier = Modifier) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val tabs = listOf("Setup", "Gestures", "Calibrate", "Live", "Apps")
+
     Column(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        modifier = modifier.padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
             text = "FaceFlow",
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold
         )
+        TabRow(selectedTabIndex = selectedTab) {
+            tabs.forEachIndexed { index, title ->
+                Tab(
+                    selected = selectedTab == index,
+                    onClick = { selectedTab = index },
+                    text = { Text(title) }
+                )
+            }
+        }
+
+        Box(modifier = Modifier.weight(1f)) {
+            when (selectedTab) {
+                0 -> SetupScreen(
+                    hasCameraPermission = hasCameraPermission,
+                    isAccessibilityEnabled = isAccessibilityEnabled,
+                    serviceStatus = serviceStatus,
+                    onRequestCameraPermission = {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    },
+                    onOpenAccessibilitySettings = {
+                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                    },
+                    onToggleOverlay = {
+                        if (serviceStatus.isOverlayEnabled) {
+                            FaceControlService.turnOff()
+                        } else {
+                            FaceControlService.turnOn()
+                        }
+                    }
+                )
+
+                1 -> GestureSettingsScreen(repository = repository, settings = settings)
+                2 -> CalibrationScreen(repository = repository, serviceStatus = serviceStatus)
+                3 -> LivePreviewScreen()
+                4 -> AppFilterScreen(
+                    repository = repository,
+                    settings = settings,
+                    serviceStatus = serviceStatus
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SetupScreen(
+    hasCameraPermission: Boolean,
+    isAccessibilityEnabled: Boolean,
+    serviceStatus: FaceServiceStatus,
+    onRequestCameraPermission: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onToggleOverlay: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
         Text(
             text = "Control any app hands-free with face and head gestures.",
             style = MaterialTheme.typography.bodyMedium,
@@ -129,7 +202,7 @@ private fun FaceFlowSetupScreen(modifier: Modifier = Modifier) {
                 )
                 Text(
                     text = "• Camera: Used to detect facial expressions and head movements in real time using the front camera. All frames stay on your device and are never saved or sent anywhere.\n" +
-                        "• Accessibility Service: Used only to show the floating ON/PAUSE bubble and perform scroll/swipe gestures in other apps.",
+                        "• Accessibility Service: Used only to show the floating ON/PAUSE bubble and perform the actions you choose in other apps.",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -141,9 +214,7 @@ private fun FaceFlowSetupScreen(modifier: Modifier = Modifier) {
             isReady = hasCameraPermission,
             buttonLabel = if (hasCameraPermission) "Camera Ready" else "Grant Camera Permission",
             buttonEnabled = !hasCameraPermission,
-            onClick = {
-                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-            }
+            onClick = onRequestCameraPermission
         )
 
         SetupStepCard(
@@ -152,19 +223,18 @@ private fun FaceFlowSetupScreen(modifier: Modifier = Modifier) {
             isReady = isAccessibilityEnabled,
             buttonLabel = "Open Accessibility Settings",
             buttonEnabled = true,
-            onClick = {
-                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
-            }
+            onClick = onOpenAccessibilitySettings
         )
 
-        val canControlOverlay = hasCameraPermission && isAccessibilityEnabled && serviceStatus.isServiceConnected
+        val canControlOverlay =
+            hasCameraPermission && isAccessibilityEnabled && serviceStatus.isServiceConnected
         val overlayStatusText = when {
             !hasCameraPermission || !isAccessibilityEnabled -> "Setup required"
             !serviceStatus.isServiceConnected -> "Connecting…"
-            serviceStatus.isOverlayEnabled && serviceStatus.bubbleState == BubbleState.ACTIVE -> "ON (Active)"
+            serviceStatus.isPausedByApp && serviceStatus.isOverlayEnabled -> "ON (Paused for app)"
+            serviceStatus.isOverlayEnabled &&
+                serviceStatus.bubbleState == BubbleState.ACTIVE -> "ON (Active)"
+
             serviceStatus.isOverlayEnabled -> "ON (Paused)"
             else -> "OFF (Hidden)"
         }
@@ -180,13 +250,7 @@ private fun FaceFlowSetupScreen(modifier: Modifier = Modifier) {
             isReady = serviceStatus.isOverlayEnabled,
             buttonLabel = overlayButtonLabel,
             buttonEnabled = canControlOverlay,
-            onClick = {
-                if (serviceStatus.isOverlayEnabled) {
-                    FaceControlService.turnOff()
-                } else {
-                    FaceControlService.turnOn()
-                }
-            }
+            onClick = onToggleOverlay
         )
 
         Card(modifier = Modifier.fillMaxWidth()) {
@@ -195,7 +259,7 @@ private fun FaceFlowSetupScreen(modifier: Modifier = Modifier) {
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "How to use",
+                    text = "Quick start",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -203,11 +267,7 @@ private fun FaceFlowSetupScreen(modifier: Modifier = Modifier) {
                     text = "1. Grant Camera permission and enable the Accessibility Service above (the bubble stays hidden until you turn FaceFlow ON).\n" +
                         "2. Tap \"Turn FaceFlow ON\" above to show the floating bubble and start tracking.\n" +
                         "3. Tap the bubble anytime to pause/resume; turn OFF above or swipe FaceFlow from Recent Apps to hide the bubble and stop the camera.\n" +
-                        "4. Gestures:\n" +
-                        "   • Raise eyebrows → Scroll down\n" +
-                        "   • Nod head down → Scroll up\n" +
-                        "   • Turn head left & back → Swipe left\n" +
-                        "   • Turn head right & back → Swipe right",
+                        "4. Open the Gestures tab to change mappings and sensitivity, Calibrate for your face, or Apps to pause in selected apps.",
                     style = MaterialTheme.typography.bodySmall
                 )
             }

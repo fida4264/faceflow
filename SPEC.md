@@ -34,11 +34,12 @@ Vision: control any Android app hands-free with face and head gestures, started 
 **Done when:** looking away pauses the current video and looking back at the camera resumes it, without triggering repeated toggles.
 
 ## Phase 3 — Customisation
-- [ ] DataStore settings: gesture → action mapping, per-gesture sensitivity, cooldown
-- [ ] Gesture mapping screen (pick action for each gesture, or NONE)
-- [ ] Calibration screen: neutral face for 3 s, then "raise eyebrows 3 times", "turn head left/right" → saves baselines/thresholds
-- [ ] Live preview screen showing current values + which gesture fired (for tuning)
-- [ ] Extra user-configurable actions: BACK, HOME, RECENTS, PLAY_PAUSE (TOGGLE_PLAY_PAUSE is already used by Phase 2.5)
+- [x] DataStore settings: gesture → action mapping, per-gesture sensitivity, cooldown
+- [x] Gesture mapping screen (pick action for each gesture, or NONE)
+- [x] Calibration screen: guided neutral / eyebrows / nod / left / right sampling → saves personalized thresholds
+- [x] Live preview screen showing current values + which gesture fired (for tuning)
+- [x] Extra user-configurable actions: BACK, HOME, RECENTS, TOGGLE_PLAY_PAUSE (play/pause)
+- [x] Per-app profiles: foreground package detection, enabled/excluded app rules, automatic pause/resume
 
 **Done when:** a different person can calibrate and use it without code changes.
 

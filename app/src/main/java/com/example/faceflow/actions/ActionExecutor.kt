@@ -52,6 +52,12 @@ class ActionExecutor(
 
             ActionType.TOGGLE_PLAY_PAUSE -> togglePlayPause()
 
+            ActionType.BACK -> performGlobal(ActionType.BACK, AccessibilityService.GLOBAL_ACTION_BACK)
+
+            ActionType.HOME -> performGlobal(ActionType.HOME, AccessibilityService.GLOBAL_ACTION_HOME)
+
+            ActionType.RECENTS -> performGlobal(ActionType.RECENTS, AccessibilityService.GLOBAL_ACTION_RECENTS)
+
             ActionType.NONE -> Unit
         }
     }
@@ -181,6 +187,15 @@ class ActionExecutor(
 
         if (!dispatched) {
             Log.w(TAG, "dispatchGesture returned false for ${action.name}")
+        }
+    }
+
+    private fun performGlobal(action: ActionType, globalAction: Int) {
+        val dispatched = service.performGlobalAction(globalAction)
+        if (dispatched) {
+            Log.d(TAG, "Global action completed: ${action.name}")
+        } else {
+            Log.w(TAG, "performGlobalAction returned false for ${action.name}")
         }
     }
 

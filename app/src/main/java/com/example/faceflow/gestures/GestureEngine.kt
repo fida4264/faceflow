@@ -1,6 +1,10 @@
 package com.example.faceflow.gestures
 
+import com.example.faceflow.gestures.detectors.EyebrowRaiseDetector
+import com.example.faceflow.gestures.detectors.HeadLeftDetector
+import com.example.faceflow.gestures.detectors.HeadRightDetector
 import com.example.faceflow.gestures.detectors.LookAwayDetector
+import com.example.faceflow.gestures.detectors.NodDownDetector
 import com.example.faceflow.vision.FaceSignals
 import kotlin.math.abs
 
@@ -12,11 +16,18 @@ import kotlin.math.abs
  * by [LookAwayDetector] and takes priority over physical gestures.
  */
 class GestureEngine(
-    private val detectors: List<GestureDetector>,
-    private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
-    private val calibration: Calibration = Calibration(),
-    private val lookAwayDetector: LookAwayDetector = LookAwayDetector(calibration)
+    calibration: Calibration = Calibration(),
+    detectors: List<GestureDetector>? = null,
+    cooldownMs: Long = DEFAULT_COOLDOWN_MS,
+    lookAwayDetector: LookAwayDetector? = null
 ) {
+    private var activeCalibration: Calibration = calibration
+    private var detectors: List<GestureDetector> = detectors ?: createDetectors(calibration)
+    private var activeCooldownMs: Long = cooldownMs
+    private var activeLookAwayDetector: LookAwayDetector = lookAwayDetector ?: LookAwayDetector(calibration)
+    private var lookAwayEnabled: Boolean = true
+    private var enabledGestureTypes: Set<GestureType> = DEFAULT_GESTURES.toSet()
+
     private var lastFiredTimestampMs: Long = NO_PREVIOUS_EVENT
 
     private var captureStartMs: Long = NO_CAPTURE_START
@@ -38,7 +49,11 @@ class GestureEngine(
             abs(signals.yaw) > LOOK_AWAY_ANGLE_DEG ||
             abs(signals.pitch) > LOOK_AWAY_ANGLE_DEG
         val lookAwaySignals = signals.copy(faceFound = !isLookingAway)
-        val lookAwayGesture = lookAwayDetector.detect(lookAwaySignals)
+        val lookAwayGesture = if (lookAwayEnabled) {
+            activeLookAwayDetector.detect(lookAwaySignals)
+        } else {
+            null
+        }
         if (lookAwayGesture != null) {
             return GestureEvent(gesture = lookAwayGesture, timestampMs = signals.timestampMs)
         }
@@ -52,7 +67,7 @@ class GestureEngine(
         }
 
         if (!isBaselineReady) {
-            if (calibration.neutralBaselineCaptureMs <= 0L) {
+            if (activeCalibration.neutralBaselineCaptureMs <= 0L) {
                 neutralYawBaseline = 0f
                 neutralPitchBaseline = 0f
                 isBaselineReady = true
@@ -63,7 +78,7 @@ class GestureEngine(
                 }
 
                 val elapsedMs = signals.timestampMs - captureStartMs
-                if (elapsedMs < calibration.neutralBaselineCaptureMs) {
+                if (elapsedMs < activeCalibration.neutralBaselineCaptureMs) {
                     yawSampleSum += signals.yaw
                     pitchSampleSum += signals.pitch
                     sampleCount++
@@ -95,13 +110,13 @@ class GestureEngine(
         val dtMs = (signals.timestampMs - lastBaselineUpdateMs).coerceAtLeast(0L)
         lastBaselineUpdateMs = signals.timestampMs
         if (
-            calibration.neutralBaselineCaptureMs > 0L &&
-            calibration.neutralAdaptTauMs > 0L &&
+            activeCalibration.neutralBaselineCaptureMs > 0L &&
+            activeCalibration.neutralAdaptTauMs > 0L &&
             dtMs > 0L &&
-            abs(deltaYaw) <= calibration.nearNeutralYawDeg &&
-            abs(deltaPitch) <= calibration.nearNeutralPitchDeg
+            abs(deltaYaw) <= activeCalibration.nearNeutralYawDeg &&
+            abs(deltaPitch) <= activeCalibration.nearNeutralPitchDeg
         ) {
-            val alpha = (dtMs.toFloat() / calibration.neutralAdaptTauMs.toFloat())
+            val alpha = (dtMs.toFloat() / activeCalibration.neutralAdaptTauMs.toFloat())
                 .coerceIn(0f, MAX_BASELINE_ADAPT_ALPHA)
             neutralYawBaseline += alpha * deltaYaw
             neutralPitchBaseline += alpha * deltaPitch
@@ -118,7 +133,7 @@ class GestureEngine(
 
         val gesture = detectedGesture ?: return null
         val inCooldown = lastFiredTimestampMs != NO_PREVIOUS_EVENT &&
-            (signals.timestampMs - lastFiredTimestampMs) < cooldownMs
+            (signals.timestampMs - lastFiredTimestampMs) < activeCooldownMs
         if (inCooldown) {
             return null
         }
@@ -127,10 +142,25 @@ class GestureEngine(
         return GestureEvent(gesture = gesture, timestampMs = signals.timestampMs)
     }
 
+    fun configure(
+        newCalibration: Calibration,
+        newCooldownMs: Long,
+        enabledGestures: Set<GestureType>,
+        newLookAwayEnabled: Boolean
+    ) {
+        activeCalibration = newCalibration
+        activeCooldownMs = newCooldownMs.coerceAtLeast(0L)
+        enabledGestureTypes = enabledGestures
+        lookAwayEnabled = newLookAwayEnabled
+        detectors = createDetectors(newCalibration, enabledGestures)
+        activeLookAwayDetector = LookAwayDetector(newCalibration)
+        reset()
+    }
+
     fun reset() {
         lastFiredTimestampMs = NO_PREVIOUS_EVENT
         resetBaselineState()
-        lookAwayDetector.reset()
+        activeLookAwayDetector.reset()
         detectors.forEach { it.reset() }
     }
 
@@ -151,5 +181,36 @@ class GestureEngine(
         private const val NO_CAPTURE_START = Long.MIN_VALUE
         private const val MAX_BASELINE_ADAPT_ALPHA = 0.25f
         private const val LOOK_AWAY_ANGLE_DEG = 35f
+
+        val DEFAULT_GESTURES = listOf(
+            GestureType.EYEBROW_RAISE,
+            GestureType.NOD_DOWN,
+            GestureType.HEAD_LEFT,
+            GestureType.HEAD_RIGHT
+        )
+
+        private fun createDetectors(
+            calibration: Calibration,
+            enabledGestures: Set<GestureType> = DEFAULT_GESTURES.toSet()
+        ): List<GestureDetector> {
+            val normalizedCalibration = calibration.copy(
+                yawBaseline = 0f,
+                pitchBaseline = 0f
+            )
+            return buildList {
+                if (GestureType.EYEBROW_RAISE in enabledGestures) {
+                    add(EyebrowRaiseDetector(normalizedCalibration))
+                }
+                if (GestureType.NOD_DOWN in enabledGestures) {
+                    add(NodDownDetector(normalizedCalibration))
+                }
+                if (GestureType.HEAD_LEFT in enabledGestures) {
+                    add(HeadLeftDetector(normalizedCalibration))
+                }
+                if (GestureType.HEAD_RIGHT in enabledGestures) {
+                    add(HeadRightDetector(normalizedCalibration))
+                }
+            }
+        }
     }
 }

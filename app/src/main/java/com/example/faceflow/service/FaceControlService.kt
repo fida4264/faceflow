@@ -13,32 +13,37 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.lifecycleScope
+import com.example.faceflow.AppContainer
 import com.example.faceflow.actions.ActionExecutor
 import com.example.faceflow.actions.ActionType
 import com.example.faceflow.camera.CameraPipeline
 import com.example.faceflow.gestures.GestureEngine
+import com.example.faceflow.gestures.GestureEvent
 import com.example.faceflow.gestures.GestureType
-import com.example.faceflow.gestures.detectors.EyebrowRaiseDetector
-import com.example.faceflow.gestures.detectors.HeadLeftDetector
-import com.example.faceflow.gestures.detectors.HeadRightDetector
-import com.example.faceflow.gestures.detectors.NodDownDetector
 import com.example.faceflow.overlay.BubbleController
 import com.example.faceflow.overlay.BubbleState
+import com.example.faceflow.settings.AppSettings
+import com.example.faceflow.settings.SettingsRepository
 import com.example.faceflow.vision.FaceAnalyzer
 import com.example.faceflow.vision.FaceSignals
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 data class FaceServiceStatus(
     val isServiceConnected: Boolean = false,
     val isOverlayEnabled: Boolean = false,
-    val bubbleState: BubbleState = BubbleState.OFF
+    val bubbleState: BubbleState = BubbleState.OFF,
+    val isPausedByApp: Boolean = false,
+    val foregroundPackage: String? = null
 )
 
 /**
  * Heart of FaceFlow: hosts the floating bubble overlay, runs CameraX + MediaPipe
- * face tracking while active, and dispatches scroll/swipe gestures to any foreground app.
+ * face tracking while active, and dispatches configured actions to foreground apps.
  */
 class FaceControlService : AccessibilityService(), LifecycleOwner {
 
@@ -48,14 +53,20 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
     override val lifecycle: Lifecycle
         get() = lifecycleRegistry
 
+    private lateinit var settingsRepository: SettingsRepository
     private lateinit var actionExecutor: ActionExecutor
     private lateinit var gestureEngine: GestureEngine
     private lateinit var faceAnalyzer: FaceAnalyzer
     private lateinit var cameraPipeline: CameraPipeline
     private lateinit var bubbleController: BubbleController
 
+    private var settingsJob: Job? = null
+    private var currentSettings = AppSettings()
+    private var foregroundPackage: String? = null
     private var isActive = false
     private var isOverlayVisible = false
+    private var isPausedByApp = false
+    private var currentBubbleState = BubbleState.OFF
 
     override fun onCreate() {
         super.onCreate()
@@ -70,16 +81,11 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
         // LifecycleRegistry manually so CameraX can bind to this service's lifecycle.
         lifecycleRegistry.currentState = Lifecycle.State.STARTED
 
+        settingsRepository = AppContainer.settingsRepository(applicationContext)
+        currentSettings = settingsRepository.currentSettings
         actionExecutor = ActionExecutor(this)
-        gestureEngine = GestureEngine(
-            detectors = listOf(
-                EyebrowRaiseDetector(),
-                HeadLeftDetector(),
-                HeadRightDetector(),
-                NodDownDetector()
-            ),
-            cooldownMs = GestureEngine.DEFAULT_COOLDOWN_MS
-        )
+        gestureEngine = GestureEngine()
+        applySettings(currentSettings)
         faceAnalyzer = FaceAnalyzer(this) { signals ->
             mainHandler.post { handleFaceSignals(signals) }
         }
@@ -99,23 +105,47 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
             toggleTracking()
         }
 
+        settingsJob?.cancel()
+        settingsJob = lifecycleScope.launch {
+            settingsRepository.settings.collect { settings -> applySettings(settings) }
+        }
+
         // Keep the floating bubble hidden until the user explicitly turns FaceFlow ON in MainActivity.
         isActive = false
         isOverlayVisible = false
+        currentBubbleState = BubbleState.OFF
         _status.value = FaceServiceStatus(
             isServiceConnected = true,
             isOverlayEnabled = false,
-            bubbleState = BubbleState.OFF
+            bubbleState = BubbleState.OFF,
+            isPausedByApp = isPausedByApp,
+            foregroundPackage = foregroundPackage
         )
         Log.d(TAG, "FaceControlService connected; bubble stays hidden until turned ON")
+    }
+
+    private fun applySettings(settings: AppSettings) {
+        currentSettings = settings
+        gestureEngine.configure(
+            newCalibration = settings.toCalibration(),
+            newCooldownMs = settings.cooldownMs,
+            enabledGestures = settings.enabledGestureTypes,
+            newLookAwayEnabled = settings.lookAwayPauseEnabled
+        )
+        updateForegroundRestriction()
+        Log.d(
+            TAG,
+            "Settings applied: brow=${settings.eyebrowThreshold}, " +
+                "yaw=${settings.headYawThreshold}, pitch=${settings.headPitchThreshold}, " +
+                "hold=${settings.holdDurationMs}ms, cooldown=${settings.cooldownMs}ms"
+        )
     }
 
     private fun turnOnOverlay() {
         if (!startTracking()) return
         isOverlayVisible = true
         bubbleController.show()
-        bubbleController.setState(BubbleState.ACTIVE)
-        publishStatus(BubbleState.ACTIVE)
+        publishStatus(effectiveBubbleState())
         Log.d(TAG, "FaceFlow turned ON from app; bubble shown")
     }
 
@@ -158,10 +188,7 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
         gestureEngine.reset()
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
         cameraPipeline.start()
-        if (::bubbleController.isInitialized) {
-            bubbleController.setState(BubbleState.ACTIVE)
-        }
-        publishStatus(BubbleState.ACTIVE)
+        publishStatus(effectiveBubbleState())
         Log.d(TAG, "Face tracking ACTIVE")
         return true
     }
@@ -169,6 +196,8 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
     private fun pauseTracking() {
         if (isActive) {
             isActive = false
+            _lastGesture.value = null
+            _liveSignals.value = FaceSignals()
             cameraPipeline.stop()
             gestureEngine.reset()
             if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
@@ -176,42 +205,83 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
             }
             Log.d(TAG, "Face tracking PAUSED")
         }
-        val state = if (isOverlayVisible) BubbleState.PAUSED else BubbleState.OFF
-        if (::bubbleController.isInitialized && isOverlayVisible) {
-            bubbleController.setState(BubbleState.PAUSED)
-        }
-        publishStatus(state)
+        publishStatus(effectiveBubbleState())
     }
 
-    private fun publishStatus(bubbleState: BubbleState) {
+    private fun effectiveBubbleState(): BubbleState = when {
+        !isOverlayVisible -> BubbleState.OFF
+        !isActive || isPausedByApp -> BubbleState.PAUSED
+        else -> BubbleState.ACTIVE
+    }
+
+    private fun publishStatus(requestedBubbleState: BubbleState = effectiveBubbleState()) {
+        currentBubbleState = requestedBubbleState
+        if (::bubbleController.isInitialized && isOverlayVisible) {
+            bubbleController.setState(requestedBubbleState)
+        }
         _status.value = FaceServiceStatus(
             isServiceConnected = instance != null,
             isOverlayEnabled = isOverlayVisible,
-            bubbleState = bubbleState
+            bubbleState = requestedBubbleState,
+            isPausedByApp = isPausedByApp,
+            foregroundPackage = foregroundPackage
         )
     }
 
     private fun handleFaceSignals(signals: FaceSignals) {
-        if (!isActive) return
+        _liveSignals.value = signals
+        if (!isActive || isPausedByApp) return
 
         val event = gestureEngine.process(signals) ?: return
+        _lastGesture.value = event
         Log.d(TAG, "Gesture detected: ${event.gesture} at ${event.timestampMs} ms")
 
+        val action = actionForGesture(event.gesture)
         when (event.gesture) {
-            GestureType.EYEBROW_RAISE -> actionExecutor.execute(ActionType.SCROLL_DOWN)
-            GestureType.HEAD_LEFT -> actionExecutor.execute(ActionType.SWIPE_LEFT)
-            GestureType.HEAD_RIGHT -> actionExecutor.execute(ActionType.SWIPE_RIGHT)
-            GestureType.NOD_DOWN -> actionExecutor.execute(ActionType.SCROLL_UP)
-            GestureType.LOOK_AWAY_PAUSE -> {
-                Log.d(TAG, "Look-away: PAUSE")
-                actionExecutor.execute(ActionType.TOGGLE_PLAY_PAUSE)
-            }
+            GestureType.LOOK_AWAY_PAUSE -> Log.d(TAG, "Look-away: PAUSE")
+            GestureType.LOOK_AWAY_RESUME -> Log.d(TAG, "Look-away: RESUME")
+            else -> Unit
+        }
+        if (action == ActionType.NONE) {
+            Log.d(TAG, "No action mapped for ${event.gesture}")
+            return
+        }
+        actionExecutor.execute(action)
+    }
 
-            GestureType.LOOK_AWAY_RESUME -> {
-                Log.d(TAG, "Look-away: RESUME")
-                actionExecutor.execute(ActionType.TOGGLE_PLAY_PAUSE)
+    private fun actionForGesture(gesture: GestureType): ActionType = when (gesture) {
+        GestureType.LOOK_AWAY_PAUSE,
+        GestureType.LOOK_AWAY_RESUME -> {
+            if (currentSettings.lookAwayPauseEnabled) ActionType.TOGGLE_PLAY_PAUSE else ActionType.NONE
+        }
+
+        else -> currentSettings.gestureSettings[gesture]
+            ?.takeIf { it.enabled }
+            ?.action
+            ?: ActionType.NONE
+    }
+
+    private fun setForegroundPackage(packageName: String) {
+        if (packageName == foregroundPackage) return
+        foregroundPackage = packageName
+        Log.d(TAG, "Foreground app: $packageName")
+        updateForegroundRestriction()
+    }
+
+    private fun updateForegroundRestriction() {
+        val shouldPause = !currentSettings.isAppEnabled(foregroundPackage)
+        if (shouldPause != isPausedByApp) {
+            isPausedByApp = shouldPause
+            if (::gestureEngine.isInitialized) {
+                gestureEngine.reset()
+            }
+            if (shouldPause) {
+                Log.d(TAG, "Gestures paused for foreground app: $foregroundPackage")
+            } else {
+                Log.d(TAG, "Gestures resumed for foreground app: $foregroundPackage")
             }
         }
+        publishStatus(effectiveBubbleState())
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -221,7 +291,9 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Phase 2 does not inspect accessibility window events.
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val packageName = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
+        runOnMainThread { setForegroundPackage(packageName) }
     }
 
     override fun onInterrupt() {
@@ -238,6 +310,7 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
 
     override fun onDestroy() {
         turnOffOverlay()
+        settingsJob?.cancel()
         instance = null
         _status.value = FaceServiceStatus()
         if (::cameraPipeline.isInitialized) {
@@ -264,6 +337,12 @@ class FaceControlService : AccessibilityService(), LifecycleOwner {
 
         private val _status = MutableStateFlow(FaceServiceStatus())
         val status: StateFlow<FaceServiceStatus> = _status.asStateFlow()
+
+        private val _liveSignals = MutableStateFlow(FaceSignals())
+        val liveSignals: StateFlow<FaceSignals> = _liveSignals.asStateFlow()
+
+        private val _lastGesture = MutableStateFlow<GestureEvent?>(null)
+        val lastGesture: StateFlow<GestureEvent?> = _lastGesture.asStateFlow()
 
         val isServiceConnected: Boolean
             get() = _status.value.isServiceConnected
