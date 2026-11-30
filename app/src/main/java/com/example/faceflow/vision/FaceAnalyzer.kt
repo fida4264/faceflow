@@ -1,0 +1,153 @@
+package com.example.faceflow.vision
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.SystemClock
+import android.util.Log
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.core.Delegate
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
+import java.util.Locale
+
+/**
+ * Wraps MediaPipe FaceLandmarker in LIVE_STREAM mode and emits [FaceSignals]
+ * for each processed camera frame.
+ */
+class FaceAnalyzer(
+    private val context: Context,
+    private val onSignals: (FaceSignals) -> Unit
+) {
+    private val lock = Any()
+    @Volatile
+    private var faceLandmarker: FaceLandmarker? = null
+    private var lastInputTimestampMs: Long = 0L
+    private var lastDebugLogMs: Long = 0L
+
+    fun start() {
+        synchronized(lock) {
+            if (faceLandmarker != null) return
+            faceLandmarker = createLandmarker(Delegate.GPU) ?: createLandmarker(Delegate.CPU)
+            if (faceLandmarker == null) {
+                Log.e(TAG, "Failed to initialize FaceLandmarker with both GPU and CPU delegates")
+            }
+        }
+    }
+
+    private fun createLandmarker(delegate: Delegate): FaceLandmarker? {
+        return try {
+            val baseOptions = BaseOptions.builder()
+                .setModelAssetPath(MODEL_ASSET_PATH)
+                .setDelegate(delegate)
+                .build()
+
+            val options = FaceLandmarker.FaceLandmarkerOptions.builder()
+                .setBaseOptions(baseOptions)
+                .setRunningMode(RunningMode.LIVE_STREAM)
+                .setNumFaces(1)
+                .setOutputFaceBlendshapes(true)
+                .setOutputFacialTransformationMatrixes(true)
+                .setResultListener { result, _ -> handleResult(result) }
+                .setErrorListener { error ->
+                    Log.e(TAG, "MediaPipe FaceLandmarker runtime error", error)
+                }
+                .build()
+
+            FaceLandmarker.createFromOptions(context, options).also {
+                Log.d(TAG, "FaceLandmarker initialized using $delegate delegate")
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Could not initialize FaceLandmarker with $delegate delegate: ${t.message}")
+            null
+        }
+    }
+
+    fun analyze(bitmap: Bitmap, rotationDegrees: Int) {
+        val landmarker = faceLandmarker ?: return
+
+        // MediaPipe LIVE_STREAM requires strictly increasing timestamps in milliseconds.
+        val now = SystemClock.uptimeMillis()
+        val timestampMs = if (now <= lastInputTimestampMs) {
+            lastInputTimestampMs + 1L
+        } else {
+            now
+        }
+        lastInputTimestampMs = timestampMs
+
+        val mpImage = BitmapImageBuilder(bitmap).build()
+        val imageOptions = ImageProcessingOptions.builder()
+            .setRotationDegrees(rotationDegrees)
+            .build()
+
+        try {
+            landmarker.detectAsync(mpImage, imageOptions, timestampMs)
+        } catch (t: Throwable) {
+            Log.e(TAG, "FaceLandmarker.detectAsync failed", t)
+        }
+    }
+
+    private fun handleResult(result: FaceLandmarkerResult) {
+        val timestampMs = result.timestampMs()
+        val faceFound = result.faceLandmarks().isNotEmpty()
+
+        val blendshapesMap: Map<String, Float> = if (faceFound && result.faceBlendshapes().isPresent) {
+            val categories = result.faceBlendshapes().get().firstOrNull().orEmpty()
+            buildMap(categories.size) {
+                for (category in categories) {
+                    put(category.categoryName(), category.score())
+                }
+            }
+        } else {
+            emptyMap()
+        }
+
+        val now = SystemClock.uptimeMillis()
+        if (now - lastDebugLogMs >= DEBUG_LOG_INTERVAL_MS) {
+            lastDebugLogMs = now
+            val browInnerUp = blendshapesMap["browInnerUp"] ?: 0f
+            val browOuterAvg = (
+                (blendshapesMap["browOuterUpLeft"] ?: 0f) +
+                    (blendshapesMap["browOuterUpRight"] ?: 0f)
+                ) / 2f
+            Log.d(
+                TAG,
+                String.format(
+                    Locale.US,
+                    "faceFound=%b browInnerUp=%.3f browOuterAvg=%.3f",
+                    faceFound,
+                    browInnerUp,
+                    browOuterAvg
+                )
+            )
+        }
+
+        onSignals(
+            FaceSignals(
+                blendshapes = blendshapesMap,
+                faceFound = faceFound,
+                timestampMs = timestampMs
+            )
+        )
+    }
+
+    fun close() {
+        synchronized(lock) {
+            try {
+                faceLandmarker?.close()
+            } catch (t: Throwable) {
+                Log.w(TAG, "Error closing FaceLandmarker", t)
+            } finally {
+                faceLandmarker = null
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "FaceFlow"
+        private const val MODEL_ASSET_PATH = "face_landmarker.task"
+        private const val DEBUG_LOG_INTERVAL_MS = 500L
+    }
+}

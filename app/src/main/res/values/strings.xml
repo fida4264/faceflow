@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">FaceFlow</string>
+    <string name="accessibility_service_label">FaceFlow Hands-Free Control</string>
+    <string name="accessibility_service_description">Lets FaceFlow show a floating control bubble and perform scroll gestures when you raise your eyebrows. Camera frames are processed on-device and never stored or transmitted.</string>
+</resources>
