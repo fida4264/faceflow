@@ -150,8 +150,38 @@ class SettingsRepositoryTest {
         assertEquals(0.385f, calibration.browReleaseDelta, 0.001f)
         assertEquals(9.9f, calibration.yawReturnDelta, 0.001f)
         assertEquals(12.1f, calibration.pitchReleaseDelta, 0.001f)
-        assertEquals(0f, calibration.yawBaseline, 0.001f)
-        assertEquals(0f, calibration.pitchBaseline, 0.001f)
+        assertEquals(2f, calibration.yawBaseline, 0.001f)
+        assertEquals(-4f, calibration.pitchBaseline, 0.001f)
+        assertTrue(calibration.hasCalibratedNeutral)
+    }
+
+    @Test
+    fun `persists calibrated neutral pose and gaze offsets`() {
+        val store = FakeSettingsStore()
+        val repository = SettingsRepository(store)
+        repository.applyCalibration(
+            calibrationResult().copy(neutralGazeX = 0.05f, neutralGazeY = -0.04f)
+        )
+
+        val reloaded = SettingsRepository(store).currentSettings
+        assertEquals(2f, reloaded.neutralYaw, 0.001f)
+        assertEquals(-4f, reloaded.neutralPitch, 0.001f)
+        assertTrue(reloaded.hasCalibratedNeutral)
+        assertEquals(0.05f, reloaded.neutralGazeX, 0.001f)
+        assertEquals(-0.04f, reloaded.neutralGazeY, 0.001f)
+    }
+
+    @Test
+    fun `sanitizes legacy neutral gaze above 0_35 on load`() {
+        val store = FakeSettingsStore()
+        store.putFloat("calibration.neutralGazeX", 0.92f)
+        store.putFloat("calibration.neutralGazeY", -0.38f)
+
+        val reloaded = SettingsRepository(store).currentSettings
+
+        assertEquals(0f, reloaded.neutralGazeX, 0.001f)
+        assertEquals(0f, reloaded.neutralGazeY, 0.001f)
+        assertEquals(0f, reloaded.toCalibration().neutralGazeX, 0.001f)
     }
 
     @Test
@@ -159,12 +189,12 @@ class SettingsRepositoryTest {
         val store = FakeSettingsStore()
         val repository = SettingsRepository(store)
 
-        repository.setGestureEnabled(GestureType.NOD_DOWN, false)
+        repository.setGestureEnabled(GestureType.HEAD_LEFT, false)
         repository.setEyebrowThreshold(0.8f)
         repository.resetToDefaults()
 
         assertTrue(store.values.isEmpty())
-        assertTrue(repository.currentSettings.gestureSettings[GestureType.NOD_DOWN]!!.enabled)
+        assertTrue(repository.currentSettings.gestureSettings[GestureType.HEAD_LEFT]!!.enabled)
         assertEquals(
             AppSettings.DEFAULT_EYEBROW_THRESHOLD,
             repository.currentSettings.eyebrowThreshold,

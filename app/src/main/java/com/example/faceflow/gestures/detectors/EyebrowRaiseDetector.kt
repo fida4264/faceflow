@@ -3,7 +3,6 @@ package com.example.faceflow.gestures.detectors
 import com.example.faceflow.gestures.Calibration
 import com.example.faceflow.gestures.GestureType
 import com.example.faceflow.vision.FaceSignals
-import kotlin.math.abs
 
 /**
  * Detects an intentional eyebrow raise from the browInnerUp blendshape.
@@ -19,9 +18,6 @@ class EyebrowRaiseDetector(
 ) {
     override fun measure(signals: FaceSignals): Float =
         signals.blendshapes[BLENDSHAPE_BROW_INNER_UP] ?: 0f
-
-    override fun isSuppressed(signals: FaceSignals): Boolean =
-        abs(signals.yaw - calibration.yawBaseline) > calibration.crossAxisYawSuppressionDeg
 
     companion object {
         const val BLENDSHAPE_BROW_INNER_UP = "browInnerUp"

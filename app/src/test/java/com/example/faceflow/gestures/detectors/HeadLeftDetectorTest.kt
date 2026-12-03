@@ -26,7 +26,7 @@ class HeadLeftDetectorTest {
         val detector = HeadLeftDetector()
 
         assertNull(detector.detect(signals(yaw = -5f, timestampMs = 0L)))
-        assertNull(detector.detect(signals(yaw = -11f, timestampMs = 80L)))
+        assertNull(detector.detect(signals(yaw = -8f, timestampMs = 80L)))
         assertNull(detector.detect(signals(yaw = 30f, timestampMs = 160L)))
         assertNull(detector.detect(signals(yaw = 0f, timestampMs = 240L)))
     }
@@ -41,38 +41,35 @@ class HeadLeftDetectorTest {
     }
 
     @Test
-    fun `fires after 80 ms hold without waiting for return to centre`() {
+    fun `fires after a fast 60 ms hold without waiting for return to centre`() {
         val detector = HeadLeftDetector()
 
         assertNull(detector.detect(signals(yaw = -13f, timestampMs = 1000L)))
         assertEquals(
             GestureType.HEAD_LEFT,
-            detector.detect(signals(yaw = -13f, timestampMs = 1080L))
+            detector.detect(signals(yaw = -13f, timestampMs = 1060L))
         )
 
-        assertNull(detector.detect(signals(yaw = -15f, timestampMs = 1160L)))
-        assertNull(detector.detect(signals(yaw = -20f, timestampMs = 1240L)))
+        assertNull(detector.detect(signals(yaw = -15f, timestampMs = 1140L)))
+        assertNull(detector.detect(signals(yaw = -20f, timestampMs = 1220L)))
     }
 
     @Test
-    fun `respects hysteresis and re-arms only after yaw rises above minus 6`() {
+    fun `respects hysteresis and re-arms only after yaw rises above minus 4`() {
         val detector = HeadLeftDetector()
 
         assertNull(detector.detect(signals(yaw = -13f, timestampMs = 0L)))
         assertEquals(
             GestureType.HEAD_LEFT,
-            detector.detect(signals(yaw = -13f, timestampMs = 80L))
+            detector.detect(signals(yaw = -13f, timestampMs = 60L))
         )
 
-        assertNull(detector.detect(signals(yaw = -8f, timestampMs = 160L)))
+        assertNull(detector.detect(signals(yaw = -5f, timestampMs = 120L)))
+        assertNull(detector.detect(signals(yaw = -3f, timestampMs = 180L)))
         assertNull(detector.detect(signals(yaw = -13f, timestampMs = 240L)))
-        assertNull(detector.detect(signals(yaw = -13f, timestampMs = 320L)))
-
-        assertNull(detector.detect(signals(yaw = -5f, timestampMs = 400L)))
-        assertNull(detector.detect(signals(yaw = -13f, timestampMs = 480L)))
         assertEquals(
             GestureType.HEAD_LEFT,
-            detector.detect(signals(yaw = -13f, timestampMs = 560L))
+            detector.detect(signals(yaw = -13f, timestampMs = 300L))
         )
     }
 
@@ -80,21 +77,23 @@ class HeadLeftDetectorTest {
     fun `respects calibrated yaw baseline`() {
         val detector = HeadLeftDetector(Calibration(yawBaseline = 5f))
 
-        assertNull(detector.detect(signals(yaw = -8f, timestampMs = 0L)))
+        assertNull(detector.detect(signals(yaw = -3f, timestampMs = 0L)))
+        assertNull(detector.detect(signals(yaw = -4f, timestampMs = 60L)))
         assertEquals(
             GestureType.HEAD_LEFT,
-            detector.detect(signals(yaw = -9f, timestampMs = 80L))
+            detector.detect(signals(yaw = -4f, timestampMs = 120L))
         )
     }
 
     @Test
-    fun `suppresses yaw trigger only during extreme simultaneous pitch motion`() {
+    fun `simultaneous pitch motion no longer locks out left turn`() {
         val detector = HeadLeftDetector()
 
         assertNull(detector.detect(signals(yaw = -15f, pitch = -8f, timestampMs = 0L)))
-        assertNull(detector.detect(signals(yaw = -15f, pitch = -24f, timestampMs = 70L)))
-        assertNull(detector.detect(signals(yaw = -15f, pitch = -40f, timestampMs = 140L)))
-        assertNull(detector.detect(signals(yaw = -5f, pitch = -24f, timestampMs = 210L)))
+        assertEquals(
+            GestureType.HEAD_LEFT,
+            detector.detect(signals(yaw = -15f, pitch = -40f, timestampMs = 60L))
+        )
     }
 
     @Test
@@ -104,7 +103,7 @@ class HeadLeftDetectorTest {
         assertNull(detector.detect(signals(yaw = -13f, pitch = -12f, timestampMs = 0L)))
         assertEquals(
             GestureType.HEAD_LEFT,
-            detector.detect(signals(yaw = -13f, pitch = -12f, timestampMs = 80L))
+            detector.detect(signals(yaw = -13f, pitch = -12f, timestampMs = 60L))
         )
     }
 
@@ -117,7 +116,7 @@ class HeadLeftDetectorTest {
         assertNull(detector.detect(signals(yaw = -14f, timestampMs = 100L)))
         assertEquals(
             GestureType.HEAD_LEFT,
-            detector.detect(signals(yaw = -14f, timestampMs = 180L))
+            detector.detect(signals(yaw = -14f, timestampMs = 160L))
         )
     }
 }

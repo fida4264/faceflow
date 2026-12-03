@@ -85,6 +85,17 @@ abstract class ThresholdHoldDetector(
         }
     }
 
+    override fun normalizedMargin(signals: FaceSignals): Float {
+        val overshoot = measure(signals) - triggerThreshold
+        return overshoot / maxOf(kotlin.math.abs(triggerThreshold), 0.001f)
+    }
+
+    override fun isNeutral(signals: FaceSignals): Boolean =
+        !signals.faceFound || measure(signals) <= releaseThreshold
+
+    override fun isBelowTriggerFraction(signals: FaceSignals, fraction: Float): Boolean =
+        !signals.faceFound || measure(signals) <= triggerThreshold * fraction
+
     override fun reset() {
         state = State.IDLE
         holdStartMs = 0L

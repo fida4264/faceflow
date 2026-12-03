@@ -17,7 +17,8 @@ object AppContainer {
         settingsRepository?.let { return it }
         return synchronized(this) {
             settingsRepository ?: SettingsRepository(
-                PreferencesSettingsStore(context.applicationContext)
+                PreferencesSettingsStore(context.applicationContext),
+                faceAuthRepository(context.applicationContext)
             ).also { settingsRepository = it }
         }
     }

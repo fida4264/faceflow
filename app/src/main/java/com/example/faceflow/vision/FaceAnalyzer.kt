@@ -15,6 +15,7 @@ import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 /**
  * Wraps MediaPipe FaceLandmarker in LIVE_STREAM mode and emits [FaceSignals]
@@ -26,7 +27,8 @@ class FaceAnalyzer(
 ) {
     private data class FrameOrientation(
         val rotationDegrees: Int,
-        val isFrontCamera: Boolean
+        val isFrontCamera: Boolean,
+        val yToXScale: Float = 1f
     )
 
     private val lock = Any()
@@ -37,6 +39,11 @@ class FaceAnalyzer(
     private val pendingOrientations = ConcurrentHashMap<Long, FrameOrientation>()
     @Volatile
     private var lastFrameOrientation = FrameOrientation(rotationDegrees = 0, isFrontCamera = true)
+    private val gazeSmoother = GazeSmoother()
+    // Per-frame deltas let GestureEngine reject sudden camera/head jolts. NaN means
+    // "no previous frame yet", so the very first frame can never look like a jolt.
+    private var previousYaw: Float = Float.NaN
+    private var previousPitch: Float = Float.NaN
 
     fun start() {
         synchronized(lock) {
@@ -88,7 +95,15 @@ class FaceAnalyzer(
         }
         lastInputTimestampMs = timestampMs
 
-        val orientation = FrameOrientation(rotationDegrees = rotationDegrees, isFrontCamera = isFrontCamera)
+        val rotatedSwap = ((rotationDegrees % 180) + 180) % 180 != 0
+        val rotatedW = if (rotatedSwap) bitmap.height else bitmap.width
+        val rotatedH = if (rotatedSwap) bitmap.width else bitmap.height
+        val yToXScale = if (rotatedW > 0) rotatedH.toFloat() / rotatedW.toFloat() else 1f
+        val orientation = FrameOrientation(
+            rotationDegrees = rotationDegrees,
+            isFrontCamera = isFrontCamera,
+            yToXScale = yToXScale
+        )
         lastFrameOrientation = orientation
         pendingOrientations[timestampMs] = orientation
 
@@ -143,6 +158,17 @@ class FaceAnalyzer(
         val pitch = headPose?.pitch ?: 0f
         val roll = headPose?.roll ?: 0f
 
+        val gaze = extractGaze(
+            landmarks = landmarks,
+            blendshapes = blendshapesMap,
+            faceFound = faceFound,
+            yToXScale = frameOrientation.yToXScale
+        )
+        val smoothedGaze = gazeSmoother.update(gaze)
+        // A two-frame OR filter: looking back registers on the very next frame,
+        // while a single blink/lost frame cannot flip attention.
+        val isLookingAtScreen = smoothedGaze.isLookingRaw
+
         val now = SystemClock.uptimeMillis()
         if (now - lastDebugLogMs >= DEBUG_LOG_INTERVAL_MS) {
             lastDebugLogMs = now
@@ -155,14 +181,22 @@ class FaceAnalyzer(
                 TAG,
                 String.format(
                     Locale.US,
-                    "faceFound=%b rot=%d browInnerUp=%.3f browOuterAvg=%.3f yaw=%.1f pitch=%.1f roll=%.1f",
+                    "faceFound=%b rot=%d browInnerUp=%.3f browOuterAvg=%.3f " +
+                        "yaw=%.1f pitch=%.1f roll=%.1f blinkAvg=%.3f gazeDx=%.2f gazeDy=%.2f " +
+                            "maxEyeLook=%.3f looking=%b (raw=%b)",
                     faceFound,
                     frameOrientation.rotationDegrees,
                     browInnerUp,
                     browOuterAvg,
                     yaw,
                     pitch,
-                    roll
+                    roll,
+                    smoothedGaze.blinkAvg,
+                    smoothedGaze.horizontalOffset,
+                    smoothedGaze.verticalOffset,
+                    smoothedGaze.maxEyeLook,
+                    isLookingAtScreen,
+                    gaze.isLookingRaw
                 )
             )
         }
@@ -175,9 +209,61 @@ class FaceAnalyzer(
                 roll = roll,
                 faceFound = faceFound,
                 timestampMs = timestampMs,
-                signature = signature
+                signature = signature,
+                gazeOffsetX = smoothedGaze.horizontalOffset,
+                gazeOffsetY = smoothedGaze.verticalOffset,
+                maxEyeLook = smoothedGaze.maxEyeLook,
+                isLookingAtScreen = isLookingAtScreen,
+                blinkAvg = smoothedGaze.blinkAvg,
+                frameDeltaYaw = if (previousYaw.isNaN()) 0f else abs(yaw - previousYaw),
+                frameDeltaPitch = if (previousPitch.isNaN()) 0f else abs(pitch - previousPitch)
             )
         )
+        previousYaw = yaw
+        previousPitch = pitch
+    }
+
+    internal data class GazeMetrics(
+        val blinkAvg: Float,
+        val horizontalOffset: Float,
+        val verticalOffset: Float,
+        val maxEyeLook: Float,
+        val eyesOpen: Boolean,
+        val isLookingRaw: Boolean
+    )
+
+    /**
+     * Two-frame filter. Numeric readouts use the median of the last two frames;
+     * attention uses OR so looking back resumes immediately.
+     */
+    internal class GazeSmoother {
+        private val lock = Any()
+        private val window = ArrayDeque<GazeMetrics>()
+
+        fun update(gaze: GazeMetrics): GazeMetrics = synchronized(lock) {
+            window.addLast(gaze)
+            while (window.size > GAZE_WINDOW_SIZE) {
+                window.removeFirst()
+            }
+            val values = window.toList()
+            GazeMetrics(
+                blinkAvg = median(values) { it.blinkAvg },
+                horizontalOffset = median(values) { it.horizontalOffset },
+                verticalOffset = median(values) { it.verticalOffset },
+                maxEyeLook = median(values) { it.maxEyeLook },
+                eyesOpen = values.any { it.eyesOpen },
+                isLookingRaw = values.any { it.isLookingRaw }
+            )
+        }
+
+        fun clear() = synchronized(lock) {
+            window.clear()
+        }
+
+        private fun <T> median(values: List<T>, selector: (T) -> Float): Float {
+            val sorted = values.map(selector).sorted()
+            return sorted[sorted.size / 2]
+        }
     }
 
     fun close() {
@@ -189,6 +275,9 @@ class FaceAnalyzer(
             } finally {
                 faceLandmarker = null
                 pendingOrientations.clear()
+                gazeSmoother.clear()
+                previousYaw = Float.NaN
+                previousPitch = Float.NaN
             }
         }
     }
@@ -198,5 +287,52 @@ class FaceAnalyzer(
         private const val MODEL_ASSET_PATH = "face_landmarker.task"
         private const val DEBUG_LOG_INTERVAL_MS = 500L
         private const val MAX_PENDING_ORIENTATIONS = 8
+        private const val GAZE_WINDOW_SIZE = 2
+        internal const val BLINK_OPEN_THRESHOLD = 0.60f
+        internal const val MAX_EYE_LOOK = 0.50f
+        internal const val MAX_GAZE_DX = 0.14f
+        internal const val MAX_GAZE_DY = 0.16f
+
+        /**
+         * Screen-attention gate: iris offset, eye-gaze blendshapes and blink state
+         * must all agree that the eyeballs are on the screen.
+         */
+        internal fun evaluateRawLooking(
+            faceFound: Boolean,
+            blinkAvg: Float,
+            gazeDx: Float,
+            gazeDy: Float,
+            maxEyeLook: Float = 0f
+        ): Boolean =
+            faceFound &&
+                (blinkAvg < BLINK_OPEN_THRESHOLD) &&
+                (gazeDx <= MAX_GAZE_DX) &&
+                (gazeDy <= MAX_GAZE_DY) &&
+                (maxEyeLook <= MAX_EYE_LOOK)
+
+        /** Uses iris centres 468/473 against eye corners and eyelids from the 478-point mesh. */
+        internal fun extractGaze(
+            landmarks: List<FaceLandmark>?,
+            blendshapes: Map<String, Float>,
+            faceFound: Boolean,
+            yToXScale: Float
+        ): GazeMetrics {
+            val snapshot = IrisGazeTracker.track(landmarks.orEmpty(), blendshapes, faceFound, yToXScale)
+            val isLookingRaw = evaluateRawLooking(
+                faceFound = faceFound,
+                blinkAvg = snapshot.blinkAvg,
+                gazeDx = snapshot.gazeOffsetX,
+                gazeDy = snapshot.gazeOffsetY,
+                maxEyeLook = snapshot.maxEyeLook
+            )
+            return GazeMetrics(
+                blinkAvg = snapshot.blinkAvg,
+                horizontalOffset = snapshot.gazeOffsetX,
+                verticalOffset = snapshot.gazeOffsetY,
+                maxEyeLook = snapshot.maxEyeLook,
+                eyesOpen = faceFound && (snapshot.blinkAvg < BLINK_OPEN_THRESHOLD),
+                isLookingRaw = isLookingRaw
+            )
+        }
     }
 }

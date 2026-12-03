@@ -1,6 +1,8 @@
 package com.example.faceflow.camera
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.os.SystemClock
 import android.util.Log
 import android.util.Size
@@ -30,11 +32,18 @@ class CameraPipeline(
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var isRunning = false
-    private var lastFrameTimestampMs = 0L
+    // A stop/start pair can happen quickly when an enrollment scanner opens.
+    // The generation makes an older start callback harmless after a stop.
+    private var generation = 0
+    private val frameThrottle = FrameThrottle()
+
+    @Volatile
+    var onPreviewFrame: ((Bitmap) -> Unit)? = null
 
     fun start() {
         if (isRunning) return
         isRunning = true
+        val startGeneration = ++generation
 
         // Initialize MediaPipe on the background executor so we don't block the main thread.
         analysisExecutor.execute {
@@ -44,12 +53,14 @@ class CameraPipeline(
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener(
             {
-                if (!isRunning) return@addListener
+                if (!isRunning || startGeneration != generation) return@addListener
                 try {
                     val provider = providerFuture.get()
+                    if (startGeneration != generation) return@addListener
                     cameraProvider = provider
-                    bindAnalysis(provider)
+                    bindAnalysis(provider, startGeneration)
                 } catch (t: Throwable) {
+                    if (startGeneration != generation) return@addListener
                     isRunning = false
                     Log.e(TAG, "Failed to get ProcessCameraProvider", t)
                     onCameraError(t.message ?: "Failed to initialize camera")
@@ -59,7 +70,7 @@ class CameraPipeline(
         )
     }
 
-    private fun bindAnalysis(provider: ProcessCameraProvider) {
+    private fun bindAnalysis(provider: ProcessCameraProvider, startGeneration: Int) {
         val resolutionSelector = ResolutionSelector.Builder()
             .setResolutionStrategy(
                 ResolutionStrategy(
@@ -77,16 +88,19 @@ class CameraPipeline(
 
         imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
             try {
-                if (!isRunning) return@setAnalyzer
+                if (!isRunning || startGeneration != generation) return@setAnalyzer
 
-                val now = SystemClock.uptimeMillis()
-                if (now - lastFrameTimestampMs < MIN_FRAME_INTERVAL_MS) {
+                // Reject excess frames before the expensive bitmap conversion. The
+                // finally block below still closes every skipped ImageProxy.
+                if (!frameThrottle.shouldAccept(SystemClock.uptimeMillis())) {
                     return@setAnalyzer
                 }
-                lastFrameTimestampMs = now
 
                 val bitmap = imageProxy.toBitmap()
                 val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+                onPreviewFrame?.let { previewCallback ->
+                    previewCallback(createMirroredPreviewBitmap(bitmap, rotationDegrees))
+                }
                 faceAnalyzer.analyze(bitmap, rotationDegrees, isFrontCamera = true)
             } catch (t: Throwable) {
                 Log.e(TAG, "Error analyzing camera frame", t)
@@ -114,6 +128,8 @@ class CameraPipeline(
     fun stop() {
         if (!isRunning) return
         isRunning = false
+        generation++
+        frameThrottle.reset()
         mainExecutor.execute {
             try {
                 cameraProvider?.unbindAll()
@@ -132,10 +148,21 @@ class CameraPipeline(
         analysisExecutor.shutdown()
     }
 
+    private fun createMirroredPreviewBitmap(source: Bitmap, rotationDegrees: Int): Bitmap {
+        val maxSourceDim = maxOf(source.width, source.height).coerceAtLeast(1)
+        val scale = (PREVIEW_MAX_SIZE_PX.toFloat() / maxSourceDim).coerceAtMost(1f)
+        val matrix = Matrix().apply {
+            postRotate(rotationDegrees.toFloat())
+            // Front camera selfie preview is mirrored horizontally on screen.
+            postScale(-scale, scale)
+        }
+        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+    }
+
     companion object {
         private const val TAG = "FaceFlow"
         private const val TARGET_WIDTH = 640
         private const val TARGET_HEIGHT = 480
-        private const val MIN_FRAME_INTERVAL_MS = 66L // ~15 fps cap
+        private const val PREVIEW_MAX_SIZE_PX = 360
     }
 }

@@ -1,8 +1,11 @@
 package com.example.faceflow.settings
 
 import com.example.faceflow.actions.ActionType
+import com.example.faceflow.gestures.Calibration
 import com.example.faceflow.gestures.GestureCalibrationResult
 import com.example.faceflow.gestures.GestureType
+import com.example.faceflow.security.EnrolledFaceProfile
+import com.example.faceflow.security.FaceAuthRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,14 +22,49 @@ interface SettingsStore {
     fun clear()
 }
 
-class SettingsRepository(private val store: SettingsStore) {
+class SettingsRepository(
+    private val store: SettingsStore,
+    faceAuthRepository: FaceAuthRepository? = null
+) {
 
     private val lock = Any()
     private val mutableSettings = MutableStateFlow(loadSettings())
     val settings: StateFlow<AppSettings> = mutableSettings.asStateFlow()
 
+    // Face-auth data lives in its own preferences file, but exposing it here
+    // keeps one settings entry point for screens that only need the repository.
+    private val authRepository = faceAuthRepository ?: FaceAuthRepository(store)
+
     val currentSettings: AppSettings
         get() = mutableSettings.value
+
+    val faceAuthEnabled: Boolean
+        get() = authRepository.faceAuthEnabled
+
+    val enrolledProfiles: List<EnrolledFaceProfile>
+        get() = authRepository.enrolledProfiles
+
+    val faceAuthConfig: StateFlow<com.example.faceflow.security.FaceAuthConfig>
+        get() = authRepository.config
+
+    fun setFaceAuthEnabled(enabled: Boolean) = authRepository.setFaceAuthEnabled(enabled)
+
+    fun enrollFace(
+        name: String,
+        embedding: FloatArray,
+        createdAt: Long = System.currentTimeMillis(),
+        calibration: GestureCalibrationResult? = null
+    ): EnrolledFaceProfile? = authRepository.enroll(name, embedding, createdAt, calibration)
+
+    fun updateEnrolledFaceCalibration(
+        id: String,
+        calibration: GestureCalibrationResult
+    ): Boolean = authRepository.updateProfileCalibration(id, calibration)
+
+    fun renameEnrolledFace(id: String, newName: String): Boolean =
+        authRepository.renameFace(id, newName)
+
+    fun deleteEnrolledFace(id: String): Boolean = authRepository.deleteFace(id)
 
     fun setGestureEnabled(gesture: GestureType, enabled: Boolean) {
         update { settings ->
@@ -89,7 +127,15 @@ class SettingsRepository(private val store: SettingsStore) {
             settings.copy(
                 eyebrowThreshold = result.eyebrowThreshold,
                 headYawThreshold = result.headYawThreshold,
-                headPitchThreshold = result.headPitchThreshold
+                headPitchThreshold = result.headPitchThreshold,
+                neutralYaw = result.neutralYaw,
+                neutralPitch = result.neutralPitch,
+                hasCalibratedNeutral = true,
+                neutralGazeX = result.neutralGazeX,
+                neutralGazeY = result.neutralGazeY,
+                gazeThreshold = result.gazeThreshold,
+                calibratedMaxGazeX = result.calibratedMaxGazeX,
+                calibratedMaxGazeY = result.calibratedMaxGazeY
             )
         }
     }
@@ -135,6 +181,20 @@ class SettingsRepository(private val store: SettingsStore) {
                 ?: AppFilterMode.ALL_EXCEPT_EXCLUDED,
             appRules = decodeAppRules(
                 store.getString(KEY_APP_RULES, encodeAppRules(AppSettings.DEFAULT_APP_RULES))
+            ),
+            neutralYaw = store.getFloat(KEY_NEUTRAL_YAW, 0f),
+            neutralPitch = store.getFloat(KEY_NEUTRAL_PITCH, 0f),
+            hasCalibratedNeutral = store.getBoolean(KEY_HAS_CALIBRATED_NEUTRAL, false),
+            neutralGazeX = store.getFloat(KEY_NEUTRAL_GAZE_X, 0f),
+            neutralGazeY = store.getFloat(KEY_NEUTRAL_GAZE_Y, 0f),
+            gazeThreshold = store.getFloat(KEY_GAZE_THRESHOLD, Calibration.DEFAULT_MAX_GAZE_Y),
+            calibratedMaxGazeX = store.getFloat(
+                KEY_CALIBRATED_MAX_GAZE_X,
+                Calibration.DEFAULT_MAX_GAZE_X
+            ),
+            calibratedMaxGazeY = store.getFloat(
+                KEY_CALIBRATED_MAX_GAZE_Y,
+                Calibration.DEFAULT_MAX_GAZE_Y
             )
         ).sanitized()
     }
@@ -154,6 +214,14 @@ class SettingsRepository(private val store: SettingsStore) {
         store.putLong(KEY_LOOK_AWAY_DELAY_MS, settings.lookAwayDelayMs)
         store.putString(KEY_APP_FILTER_MODE, settings.appFilterMode.name)
         store.putString(KEY_APP_RULES, encodeAppRules(settings.appRules))
+        store.putFloat(KEY_NEUTRAL_YAW, settings.neutralYaw)
+        store.putFloat(KEY_NEUTRAL_PITCH, settings.neutralPitch)
+        store.putBoolean(KEY_HAS_CALIBRATED_NEUTRAL, settings.hasCalibratedNeutral)
+        store.putFloat(KEY_NEUTRAL_GAZE_X, settings.neutralGazeX)
+        store.putFloat(KEY_NEUTRAL_GAZE_Y, settings.neutralGazeY)
+        store.putFloat(KEY_GAZE_THRESHOLD, settings.gazeThreshold)
+        store.putFloat(KEY_CALIBRATED_MAX_GAZE_X, settings.calibratedMaxGazeX)
+        store.putFloat(KEY_CALIBRATED_MAX_GAZE_Y, settings.calibratedMaxGazeY)
     }
 
     private fun AppSettings.sanitized(): AppSettings = copy(
@@ -175,7 +243,14 @@ class SettingsRepository(private val store: SettingsStore) {
             AppSettings.MIN_LOOK_AWAY_DELAY_MS,
             AppSettings.MAX_LOOK_AWAY_DELAY_MS
         ),
-        appRules = appRules.filterKeys { it.isNotBlank() }
+        appRules = appRules.filterKeys { it.isNotBlank() },
+        neutralYaw = neutralYaw.finiteOrDefault(0f).coerceIn(-45f, 45f),
+        neutralPitch = neutralPitch.finiteOrDefault(0f).coerceIn(-45f, 45f),
+        neutralGazeX = Calibration.sanitizeNeutralGaze(neutralGazeX),
+        neutralGazeY = Calibration.sanitizeNeutralGaze(neutralGazeY),
+        gazeThreshold = Calibration.sanitizeGazeThreshold(gazeThreshold),
+        calibratedMaxGazeX = Calibration.sanitizeMaxGazeX(calibratedMaxGazeX),
+        calibratedMaxGazeY = Calibration.sanitizeMaxGazeY(calibratedMaxGazeY)
     )
 
     private fun Float.finiteOrDefault(default: Float): Float =
@@ -211,5 +286,13 @@ class SettingsRepository(private val store: SettingsStore) {
         private const val KEY_LOOK_AWAY_DELAY_MS = "lookAway.delayMs"
         private const val KEY_APP_FILTER_MODE = "appFilter.mode"
         private const val KEY_APP_RULES = "appFilter.rules"
+        private const val KEY_NEUTRAL_YAW = "calibration.neutralYaw"
+        private const val KEY_NEUTRAL_PITCH = "calibration.neutralPitch"
+        private const val KEY_HAS_CALIBRATED_NEUTRAL = "calibration.hasCalibratedNeutral"
+        private const val KEY_NEUTRAL_GAZE_X = "calibration.neutralGazeX"
+        private const val KEY_NEUTRAL_GAZE_Y = "calibration.neutralGazeY"
+        private const val KEY_GAZE_THRESHOLD = "sensitivity.gazeThreshold"
+        private const val KEY_CALIBRATED_MAX_GAZE_X = "calibration.maxGazeX"
+        private const val KEY_CALIBRATED_MAX_GAZE_Y = "calibration.maxGazeY"
     }
 }

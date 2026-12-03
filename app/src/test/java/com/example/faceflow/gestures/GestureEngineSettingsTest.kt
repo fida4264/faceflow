@@ -11,12 +11,14 @@ class GestureEngineSettingsTest {
     private fun neutralBrow(timestampMs: Long) = FaceSignals(
         blendshapes = mapOf(EyebrowRaiseDetector.BLENDSHAPE_BROW_INNER_UP to 0.05f),
         faceFound = true,
+        isLookingAtScreen = true,
         timestampMs = timestampMs
     )
 
     private fun raisedBrow(timestampMs: Long) = FaceSignals(
         blendshapes = mapOf(EyebrowRaiseDetector.BLENDSHAPE_BROW_INNER_UP to 0.85f),
         faceFound = true,
+        isLookingAtScreen = true,
         timestampMs = timestampMs
     )
 
@@ -37,8 +39,26 @@ class GestureEngineSettingsTest {
         )
         warmUp(engine)
 
-        assertNull(engine.process(FaceSignals(yaw = -14f, faceFound = true, timestampMs = 600L)))
-        assertNull(engine.process(FaceSignals(yaw = -14f, faceFound = true, timestampMs = 680L)))
+        assertNull(
+            engine.process(
+                FaceSignals(
+                    yaw = -14f,
+                    faceFound = true,
+                    isLookingAtScreen = true,
+                    timestampMs = 600L
+                )
+            )
+        )
+        assertNull(
+            engine.process(
+                FaceSignals(
+                    yaw = -14f,
+                    faceFound = true,
+                    isLookingAtScreen = true,
+                    timestampMs = 680L
+                )
+            )
+        )
         assertNull(engine.process(raisedBrow(600L)))
         assertEquals(
             GestureEvent(GestureType.EYEBROW_RAISE, 680L),
@@ -56,15 +76,55 @@ class GestureEngineSettingsTest {
             newLookAwayEnabled = false
         )
 
-        assertNull(engine.process(FaceSignals(faceFound = true, timestampMs = 0L)))
-        assertNull(engine.process(FaceSignals(faceFound = true, timestampMs = 500L)))
-        assertNull(engine.process(FaceSignals(faceFound = false, timestampMs = 600L)))
-        assertNull(engine.process(FaceSignals(faceFound = false, timestampMs = 1200L)))
-        assertNull(engine.process(FaceSignals(faceFound = false, timestampMs = 1800L)))
+        assertNull(
+            engine.process(
+                FaceSignals(
+                    faceFound = true,
+                    isLookingAtScreen = true,
+                    timestampMs = 0L
+                )
+            )
+        )
+        assertNull(
+            engine.process(
+                FaceSignals(
+                    faceFound = true,
+                    isLookingAtScreen = true,
+                    timestampMs = 500L
+                )
+            )
+        )
+        assertNull(
+            engine.process(
+                FaceSignals(
+                    faceFound = false,
+                    isLookingAtScreen = false,
+                    timestampMs = 600L
+                )
+            )
+        )
+        assertNull(
+            engine.process(
+                FaceSignals(
+                    faceFound = false,
+                    isLookingAtScreen = false,
+                    timestampMs = 1200L
+                )
+            )
+        )
+        assertNull(
+            engine.process(
+                FaceSignals(
+                    faceFound = false,
+                    isLookingAtScreen = false,
+                    timestampMs = 1800L
+                )
+            )
+        )
     }
 
     @Test
-    fun `configure applies a new cooldown immediately`() {
+    fun `configure applies a new cooldown immediately but never below the 700 ms floor`() {
         val engine = GestureEngine()
         engine.configure(
             newCalibration = Calibration(),

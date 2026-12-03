@@ -91,13 +91,6 @@ fun GestureSettingsScreen(repository: SettingsRepository, settings: AppSettings)
                     displayValue = "%.0f°".format(settings.headYawThreshold),
                     onChange = { repository.setHeadYawThreshold(it) }
                 )
-                FloatSettingSlider(
-                    label = "Nod down threshold",
-                    value = settings.headPitchThreshold,
-                    range = AppSettings.MIN_ANGLE_THRESHOLD..AppSettings.MAX_ANGLE_THRESHOLD,
-                    displayValue = "%.0f°".format(settings.headPitchThreshold),
-                    onChange = { repository.setHeadPitchThreshold(it) }
-                )
                 LongSettingSlider(
                     label = "Hold duration",
                     value = settings.holdDurationMs,
@@ -266,6 +259,8 @@ fun LivePreviewScreen() {
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text("Face found: ${signals.faceFound}")
+                Text("Looking at screen: ${signals.isLookingAtScreen}")
+                Text("Gaze offset X / Y: %.3f / %.3f".format(signals.gazeOffsetX, signals.gazeOffsetY))
                 Text("browInnerUp: %.3f".format(eyebrow))
                 Text("Yaw: %.1f°".format(signals.yaw))
                 Text("Pitch: %.1f°".format(signals.pitch))
@@ -417,19 +412,20 @@ fun AppFilterScreen(
 
 private fun gestureLabel(gesture: GestureType): String = when (gesture) {
     GestureType.EYEBROW_RAISE -> "Raise eyebrows"
-    GestureType.NOD_DOWN -> "Nod down"
     GestureType.HEAD_LEFT -> "Turn head left"
     GestureType.HEAD_RIGHT -> "Turn head right"
+    GestureType.DOUBLE_BLINK -> "Double blink"
     GestureType.LOOK_AWAY_PAUSE,
     GestureType.LOOK_AWAY_RESUME -> "Look away"
 }
 
 private fun actionLabel(action: ActionType): String = when (action) {
     ActionType.SCROLL_DOWN -> "Scroll down"
-    ActionType.SCROLL_UP -> "Scroll up"
+    ActionType.SCROLL_UP -> "Previous reel"
     ActionType.SWIPE_LEFT -> "Swipe left"
     ActionType.SWIPE_RIGHT -> "Swipe right"
     ActionType.TOGGLE_PLAY_PAUSE -> "Play / pause"
+    ActionType.LIKE_REEL -> "Like reel"
     ActionType.BACK -> "Back"
     ActionType.HOME -> "Home"
     ActionType.RECENTS -> "Recents"

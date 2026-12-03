@@ -45,14 +45,13 @@ class EyebrowRaiseDetectorTest {
     }
 
     @Test
-    fun `clear browInnerUp raise fires directly after 80 ms without outer brows`() {
+    fun `clear browInnerUp raise fires after a fast 60 ms hold`() {
         val detector = EyebrowRaiseDetector()
 
         assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 1000L)))
-        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 1070L)))
         assertEquals(
             GestureType.EYEBROW_RAISE,
-            detector.detect(signals(browInnerUp = 0.85f, timestampMs = 1080L))
+            detector.detect(signals(browInnerUp = 0.85f, timestampMs = 1060L))
         )
     }
 
@@ -63,48 +62,43 @@ class EyebrowRaiseDetectorTest {
         assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 0L)))
         assertEquals(
             GestureType.EYEBROW_RAISE,
-            detector.detect(signals(browInnerUp = 0.85f, timestampMs = 80L))
+            detector.detect(signals(browInnerUp = 0.85f, timestampMs = 60L))
         )
 
-        for (t in 160L..3000L step 80L) {
+        for (t in 140L..3000L step 80L) {
             assertNull(detector.detect(signals(browInnerUp = 0.80f, timestampMs = t)))
         }
     }
 
     @Test
-    fun `respects browInnerUp hysteresis and re-arms below 0_25`() {
+    fun `respects browInnerUp hysteresis and re-arms below 0_22`() {
         val detector = EyebrowRaiseDetector()
 
         assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 0L)))
         assertEquals(
             GestureType.EYEBROW_RAISE,
-            detector.detect(signals(browInnerUp = 0.85f, timestampMs = 80L))
+            detector.detect(signals(browInnerUp = 0.85f, timestampMs = 60L))
         )
 
-        assertNull(detector.detect(signals(browInnerUp = 0.30f, timestampMs = 160L)))
-        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 240L)))
-        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 320L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.30f, timestampMs = 120L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 180L)))
 
-        assertNull(detector.detect(signals(browInnerUp = 0.20f, timestampMs = 400L)))
-        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 480L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.20f, timestampMs = 240L)))
+        assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 300L)))
         assertEquals(
             GestureType.EYEBROW_RAISE,
-            detector.detect(signals(browInnerUp = 0.85f, timestampMs = 560L))
+            detector.detect(signals(browInnerUp = 0.85f, timestampMs = 360L))
         )
     }
 
     @Test
-    fun `only extreme simultaneous head turn suppresses eyebrow raise`() {
+    fun `simultaneous head turn no longer locks out eyebrow raise`() {
         val detector = EyebrowRaiseDetector()
 
         assertNull(detector.detect(signals(browInnerUp = 0.85f, yaw = 30f, timestampMs = 0L)))
-        assertNull(detector.detect(signals(browInnerUp = 0.85f, yaw = 30f, timestampMs = 100L)))
-        assertNull(detector.detect(signals(browInnerUp = 0.85f, yaw = 30f, timestampMs = 180L)))
-
-        assertNull(detector.detect(signals(browInnerUp = 0.85f, yaw = 18f, timestampMs = 240L)))
         assertEquals(
             GestureType.EYEBROW_RAISE,
-            detector.detect(signals(browInnerUp = 0.85f, yaw = 18f, timestampMs = 320L))
+            detector.detect(signals(browInnerUp = 0.85f, yaw = 30f, timestampMs = 60L))
         )
     }
 
@@ -117,7 +111,7 @@ class EyebrowRaiseDetectorTest {
         assertNull(detector.detect(signals(browInnerUp = 0.85f, timestampMs = 200L)))
         assertEquals(
             GestureType.EYEBROW_RAISE,
-            detector.detect(signals(browInnerUp = 0.85f, timestampMs = 280L))
+            detector.detect(signals(browInnerUp = 0.85f, timestampMs = 260L))
         )
     }
 }

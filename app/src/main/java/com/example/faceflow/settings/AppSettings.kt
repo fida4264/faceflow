@@ -24,7 +24,15 @@ data class AppSettings(
     val lookAwayPauseEnabled: Boolean = true,
     val lookAwayDelayMs: Long = DEFAULT_LOOK_AWAY_DELAY_MS,
     val appFilterMode: AppFilterMode = AppFilterMode.ALL_EXCEPT_EXCLUDED,
-    val appRules: Map<String, Boolean> = DEFAULT_APP_RULES
+    val appRules: Map<String, Boolean> = DEFAULT_APP_RULES,
+    val neutralYaw: Float = 0f,
+    val neutralPitch: Float = 0f,
+    val hasCalibratedNeutral: Boolean = false,
+    val neutralGazeX: Float = 0f,
+    val neutralGazeY: Float = 0f,
+    val gazeThreshold: Float = Calibration.DEFAULT_MAX_GAZE_Y,
+    val calibratedMaxGazeX: Float = Calibration.DEFAULT_MAX_GAZE_X,
+    val calibratedMaxGazeY: Float = Calibration.DEFAULT_MAX_GAZE_Y
 ) {
     val enabledGestureTypes: Set<GestureType>
         get() = gestureSettings.filterValues { it.enabled }.keys
@@ -47,23 +55,31 @@ data class AppSettings(
         pitchTriggerDelta = headPitchThreshold,
         pitchReleaseDelta = (headPitchThreshold * RELEASE_RATIO).coerceAtMost(headPitchThreshold),
         holdDurationMs = holdDurationMs,
-        lookAwayPauseMs = lookAwayDelayMs
+        lookAwayPauseMs = lookAwayDelayMs,
+        yawBaseline = neutralYaw,
+        pitchBaseline = neutralPitch,
+        hasCalibratedNeutral = hasCalibratedNeutral,
+        neutralGazeX = neutralGazeX,
+        neutralGazeY = neutralGazeY,
+        gazeTriggerDelta = gazeThreshold,
+        calibratedMaxGazeX = calibratedMaxGazeX,
+        calibratedMaxGazeY = calibratedMaxGazeY
     )
 
     companion object {
-        const val DEFAULT_EYEBROW_THRESHOLD = 0.45f
-        const val DEFAULT_YAW_THRESHOLD = 12f
-        const val DEFAULT_PITCH_THRESHOLD = 12f
-        const val DEFAULT_HOLD_DURATION_MS = 80L
+        const val DEFAULT_EYEBROW_THRESHOLD = Calibration.DEFAULT_BROW_TRIGGER
+        const val DEFAULT_YAW_THRESHOLD = Calibration.DEFAULT_HEAD_TRIGGER
+        const val DEFAULT_PITCH_THRESHOLD = Calibration.DEFAULT_HEAD_TRIGGER
+        const val DEFAULT_HOLD_DURATION_MS = Calibration.DEFAULT_HOLD_DURATION_MS
         const val DEFAULT_COOLDOWN_MS = 550L
-        const val DEFAULT_LOOK_AWAY_DELAY_MS = 1200L
+        const val DEFAULT_LOOK_AWAY_DELAY_MS = Calibration.DEFAULT_LOOK_AWAY_PAUSE_MS
         const val MIN_EYEBROW_THRESHOLD = 0.05f
         const val MAX_EYEBROW_THRESHOLD = 0.95f
         const val MIN_ANGLE_THRESHOLD = 3f
         const val MAX_ANGLE_THRESHOLD = 45f
         const val MIN_HOLD_DURATION_MS = 0L
         const val MAX_HOLD_DURATION_MS = 1000L
-        const val MIN_COOLDOWN_MS = 0L
+        const val MIN_COOLDOWN_MS = 550L
         const val MAX_COOLDOWN_MS = 5000L
         const val MIN_LOOK_AWAY_DELAY_MS = 300L
         const val MAX_LOOK_AWAY_DELAY_MS = 5000L
@@ -71,16 +87,16 @@ data class AppSettings(
 
         val CONFIGURABLE_GESTURES = listOf(
             GestureType.EYEBROW_RAISE,
-            GestureType.NOD_DOWN,
             GestureType.HEAD_LEFT,
-            GestureType.HEAD_RIGHT
+            GestureType.HEAD_RIGHT,
+            GestureType.DOUBLE_BLINK
         )
 
         val DEFAULT_GESTURE_SETTINGS = mapOf(
             GestureType.EYEBROW_RAISE to GestureSetting(true, ActionType.SCROLL_DOWN),
-            GestureType.NOD_DOWN to GestureSetting(true, ActionType.SCROLL_UP),
             GestureType.HEAD_LEFT to GestureSetting(true, ActionType.SWIPE_LEFT),
-            GestureType.HEAD_RIGHT to GestureSetting(true, ActionType.SWIPE_RIGHT)
+            GestureType.HEAD_RIGHT to GestureSetting(true, ActionType.SWIPE_RIGHT),
+            GestureType.DOUBLE_BLINK to GestureSetting(true, ActionType.LIKE_REEL)
         )
 
         val SUGGESTED_APPS = linkedMapOf(

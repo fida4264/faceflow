@@ -9,9 +9,13 @@ enum class FaceAuthState {
 }
 
 /**
- * Pure-Kotlin runtime gate. A three-frame rolling window smooths the live
- * signature before comparing it with enrolled profiles, so one bad frame does
- * not lock the user out (and one lucky frame cannot unlock it).
+ * Pure-Kotlin, strict enrolled-only gate.
+ *
+ * With face authentication enabled, every frame must contain a face whose live
+ * 16D geometry vector has cosine similarity >= 0.80 with at least one stored
+ * profile. There is no sticky-session bypass: an unrecognized frame never
+ * reaches a detector. A persistently different face (>= 400 ms) changes the
+ * reported state to UNAUTHORIZED; a missing face locks immediately.
  */
 class FaceAuthGate(private var config: FaceAuthConfig = FaceAuthConfig()) {
 
@@ -21,8 +25,10 @@ class FaceAuthGate(private var config: FaceAuthConfig = FaceAuthConfig()) {
     var lastMatchScore: Float = 0f
         private set
 
-    private val signatureWindow = ArrayDeque<FloatArray>()
-    private var lastAuthorized = false
+    var matchedProfile: EnrolledFaceProfile? = null
+        private set
+
+    private var lowScoreStartMs: Long = NO_TIMER
 
     init {
         resetForConfig()
@@ -35,58 +41,64 @@ class FaceAuthGate(private var config: FaceAuthConfig = FaceAuthConfig()) {
 
     /** Returns true only when gestures may be evaluated for this frame. */
     fun isGestureAllowed(signals: FaceSignals): Boolean {
-        if (!config.isRestrictingFaces) {
+        if (!config.faceAuthEnabled) {
             state = FaceAuthState.DISABLED
+            matchedProfile = null
+            lastMatchScore = 0f
+            lowScoreStartMs = NO_TIMER
             return true
         }
 
-        if (!signals.faceFound) {
-            // Keep the last authorization while looking away so LOOK_AWAY_PAUSE
-            // can still fire; no signature exists to compare in this frame.
-            signatureWindow.clear()
+        if (!signals.faceFound || config.enrolledProfiles.isEmpty()) {
+            // Missing face or empty profile list is never authorized, even for a single frame.
             lastMatchScore = 0f
-            state = if (lastAuthorized) FaceAuthState.AUTHORIZED else FaceAuthState.UNAUTHORIZED
-            return lastAuthorized
-        }
-
-        val signature = signals.signature
-        if (signature == null || !FaceSignatureExtractor.isValid(signature)) {
-            signatureWindow.clear()
-            lastMatchScore = 0f
-            state = if (lastAuthorized) FaceAuthState.AUTHORIZED else FaceAuthState.UNAUTHORIZED
-            return false
-        }
-
-        signatureWindow.addLast(signature.copyOf())
-        if (signatureWindow.size > WINDOW_SIZE) {
-            signatureWindow.removeFirst()
-        }
-
-        if (signatureWindow.size < WINDOW_SIZE) {
-            state = if (lastAuthorized) FaceAuthState.AUTHORIZED else FaceAuthState.UNAUTHORIZED
-            return false
-        }
-
-        val averaged = FaceSignatureExtractor.average(signatureWindow)
-        if (averaged == null) {
+            matchedProfile = null
+            lowScoreStartMs = NO_TIMER
             state = FaceAuthState.UNAUTHORIZED
             return false
         }
 
-        val bestScore = config.profiles.maxOf { profile ->
-            FaceSignatureExtractor.matchScore(averaged, profile.signature)
+        val liveEmbedding = signals.signature
+        var bestProfile: EnrolledFaceProfile? = null
+        var bestScore = 0f
+        if (liveEmbedding != null && FaceSignatureExtractor.isValid(liveEmbedding)) {
+            for (profile in config.enrolledProfiles) {
+                val score = FaceSignatureExtractor.cosineSimilarity(liveEmbedding, profile.embedding)
+                if (bestProfile == null || score > bestScore) {
+                    bestProfile = profile
+                    bestScore = score
+                }
+            }
         }
         lastMatchScore = bestScore
-        lastAuthorized = bestScore >= config.threshold
-        state = if (lastAuthorized) FaceAuthState.AUTHORIZED else FaceAuthState.UNAUTHORIZED
-        return lastAuthorized
+
+        val requiredScore = maxOf(config.threshold, FaceAuthRepository.STRICT_MATCH_THRESHOLD)
+        if (bestProfile != null && bestScore >= requiredScore) {
+            lowScoreStartMs = NO_TIMER
+            matchedProfile = bestProfile
+            state = FaceAuthState.AUTHORIZED
+            return true
+        }
+
+        // Strict fail-closed path: block this frame immediately. The state is
+        // allowed to linger as AUTHORIZED for the short debounce below, but no
+        // gesture or action can be produced while we are here.
+        matchedProfile = null
+        if (lowScoreStartMs == NO_TIMER) {
+            lowScoreStartMs = signals.timestampMs
+        }
+        val unrecognizedMs = signals.timestampMs - lowScoreStartMs
+        if (unrecognizedMs >= FaceAuthRepository.UNKNOWN_FACE_RELOCK_MS) {
+            state = FaceAuthState.UNAUTHORIZED
+        }
+        return false
     }
 
     private fun resetForConfig() {
-        signatureWindow.clear()
-        lastAuthorized = false
         lastMatchScore = 0f
-        state = if (config.isRestrictingFaces) {
+        matchedProfile = null
+        lowScoreStartMs = NO_TIMER
+        state = if (config.faceAuthEnabled) {
             FaceAuthState.UNAUTHORIZED
         } else {
             FaceAuthState.DISABLED
@@ -94,6 +106,6 @@ class FaceAuthGate(private var config: FaceAuthConfig = FaceAuthConfig()) {
     }
 
     private companion object {
-        const val WINDOW_SIZE = 3
+        const val NO_TIMER = Long.MIN_VALUE
     }
 }

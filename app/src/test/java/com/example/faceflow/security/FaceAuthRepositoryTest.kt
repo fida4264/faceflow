@@ -1,12 +1,15 @@
 package com.example.faceflow.security
 
+import com.example.faceflow.gestures.GestureCalibrationResult
 import com.example.faceflow.settings.SettingsStore
 import com.example.faceflow.vision.FaceSignals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.sqrt
 
 class FaceAuthRepositoryTest {
 
@@ -49,46 +52,91 @@ class FaceAuthRepositoryTest {
     @Test
     fun `starts with authentication disabled and no profiles`() {
         val repository = FaceAuthRepository(FakeSettingsStore())
+        val config = repository.currentConfig
 
-        assertFalse(repository.currentConfig.enabled)
-        assertFalse(repository.currentConfig.isRestrictingFaces)
-        assertEquals(FaceAuthRepository.DEFAULT_THRESHOLD, repository.currentConfig.threshold, 0.001f)
-        assertTrue(repository.currentConfig.profiles.isEmpty())
+        assertFalse(config.faceAuthEnabled)
+        assertFalse(config.adminFaceEnrolled)
+        assertFalse(config.isRestrictingFaces)
+        assertEquals(FaceAuthRepository.DEFAULT_THRESHOLD, config.threshold, 0.001f)
+        assertTrue(config.enrolledProfiles.isEmpty())
+        assertTrue(repository.enrolledProfiles.isEmpty())
     }
 
     @Test
-    fun `persists enrolled faces toggle and threshold across repository instances`() {
+    fun `persists admin flag and per-profile gesture calibration`() {
         val store = FakeSettingsStore()
         val repository = FaceAuthRepository(store)
-        val ownerSignature = constantSignature(0.5f)
-        val otherSignature = constantSignature(1.2f)
+        val cal = GestureCalibrationResult(
+            neutralYaw = 1.5f,
+            neutralPitch = -3f,
+            neutralEyebrow = 0.08f,
+            neutralGazeX = 0.03f,
+            neutralGazeY = 0.02f,
+            eyebrowThreshold = 0.36f,
+            headYawThreshold = 11f,
+            headPitchThreshold = 10f,
+            gazeThreshold = 0.15f,
+            peakEyebrowDelta = 0.6f,
+            peakLeftYawDelta = 18f,
+            peakRightYawDelta = 19f,
+            peakPitchDelta = 17f,
+            peakGazeDelta = 0.25f
+        )
 
-        val owner = repository.enroll("Ada; Lovelace | Jr", ownerSignature, createdAt = 100L)
+        val admin = repository.enrollFace(
+            name = "Admin",
+            embedding = vectorWithCosine(1f),
+            createdAt = 100L,
+            calibration = cal
+        )
+        assertNotNull(admin)
+        repository.setFaceAuthEnabled(true)
+        repository.setAdminFaceEnrolled(true)
+
+        val reloaded = FaceAuthRepository(store)
+        assertTrue(reloaded.currentConfig.adminFaceEnrolled)
+        assertTrue(reloaded.currentConfig.faceAuthEnabled)
+        val reloadedCal = reloaded.currentConfig.enrolledProfiles[0].calibration
+        assertNotNull(reloadedCal)
+        assertEquals(0.38f, reloadedCal!!.eyebrowThreshold, 0.001f)
+        assertEquals(11f, reloadedCal.headYawThreshold, 0.001f)
+        assertEquals(0.11f, reloadedCal.gazeThreshold, 0.001f)
+        assertEquals(0.03f, reloadedCal.neutralGazeX, 0.001f)
+    }
+
+    @Test
+    fun `persists every enrolled face and rename delete operations`() {
+        val store = FakeSettingsStore()
+        val repository = FaceAuthRepository(store)
+        val ownerEmbedding = vectorWithCosine(1f)
+        val otherEmbedding = vectorWithCosine(0.5f)
+
+        val owner = repository.enroll("Ada; Lovelace | Jr", ownerEmbedding, createdAt = 100L)
         assertNotNull(owner)
-        repository.enroll("Grace Hopper", otherSignature, createdAt = 200L)
-        repository.setEnabled(true)
+        assertNotNull(repository.enroll("Grace Hopper", otherEmbedding, createdAt = 200L))
+        repository.setFaceAuthEnabled(true)
         repository.setThreshold(0.93f)
 
         val reloaded = FaceAuthRepository(store)
-        val profiles = reloaded.currentConfig.profiles
+        val profiles = reloaded.currentConfig.enrolledProfiles
 
-        assertTrue(reloaded.currentConfig.enabled)
+        assertTrue(reloaded.currentConfig.faceAuthEnabled)
         assertTrue(reloaded.currentConfig.isRestrictingFaces)
         assertEquals(0.93f, reloaded.currentConfig.threshold, 0.001f)
         assertEquals(2, profiles.size)
         assertEquals("Ada; Lovelace | Jr", profiles[0].name)
         assertEquals(100L, profiles[0].createdAt)
-        assertTrue(ownerSignature.contentEquals(profiles[0].signature))
-        assertTrue(otherSignature.contentEquals(profiles[1].signature))
+        assertTrue(ownerEmbedding.contentEquals(profiles[0].embedding))
+        assertTrue(otherEmbedding.contentEquals(profiles[1].embedding))
 
         assertTrue(reloaded.renameFace(owner!!.id, "Ada Lovelace"))
         assertFalse(reloaded.renameFace("missing-id", "Nobody"))
-        assertFalse(reloaded.deleteFace("missing-id"))
-        assertTrue(reloaded.deleteFace(profiles[1].id))
+        assertFalse(reloaded.deleteEnrolledFace("missing-id"))
+        assertTrue(reloaded.deleteEnrolledFace(profiles[1].id))
 
         val afterDeletion = FaceAuthRepository(store)
-        assertEquals(1, afterDeletion.currentConfig.profiles.size)
-        assertEquals("Ada Lovelace", afterDeletion.currentConfig.profiles[0].name)
+        assertEquals(1, afterDeletion.currentConfig.enrolledProfiles.size)
+        assertEquals("Ada Lovelace", afterDeletion.currentConfig.enrolledProfiles[0].name)
     }
 
     @Test
@@ -101,43 +149,143 @@ class FaceAuthRepositoryTest {
         val repository = FaceAuthRepository(store)
 
         assertEquals(FaceAuthRepository.DEFAULT_THRESHOLD, repository.currentConfig.threshold, 0.001f)
-        assertFalse(repository.currentConfig.enabled)
-        assertTrue(repository.currentConfig.profiles.isEmpty())
-        assertEquals(null, repository.enroll("", constantSignature(0.5f)))
-        assertEquals(null, repository.enroll("Owner", floatArrayOf(1f, 2f)))
+        assertFalse(repository.currentConfig.faceAuthEnabled)
+        assertTrue(repository.currentConfig.enrolledProfiles.isEmpty())
+        assertNull(repository.enroll("", vectorWithCosine(1f)))
+        assertNull(repository.enroll("Owner", floatArrayOf(1f, 2f)))
     }
 
     @Test
-    fun `gate authorizes enrolled signature after three frames and rejects a different face`() {
+    fun `gate authorizes a matching enrolled face immediately`() {
         val repository = FaceAuthRepository(FakeSettingsStore())
-        val enrolled = constantSignature(0.5f)
-        val different = constantSignature(1.2f)
-        repository.enroll("Owner", enrolled)
-        repository.setEnabled(true)
+        val owner = vectorWithCosine(1f)
+        val friend = vectorWithCosine(0.9f)
+        repository.enroll("Owner", owner)
+        repository.enroll("Friend", friend)
+        repository.setFaceAuthEnabled(true)
 
         val gate = FaceAuthGate(repository.currentConfig)
-        fun frame(signature: FloatArray) = FaceSignals(faceFound = true, signature = signature)
 
-        assertFalse(gate.isGestureAllowed(frame(enrolled.copyOf())))
-        assertFalse(gate.isGestureAllowed(frame(enrolled.copyOf())))
-        assertTrue(gate.isGestureAllowed(frame(enrolled.copyOf())))
+        assertTrue(gate.isGestureAllowed(frame(owner, 0L)))
+        assertEquals(FaceAuthState.AUTHORIZED, gate.state)
+        assertEquals("Owner", gate.matchedProfile?.name)
+
+        assertTrue(gate.isGestureAllowed(frame(friend, 100L)))
+        assertEquals("Friend", gate.matchedProfile?.name)
+    }
+
+    @Test
+    fun `gate enforces cosine similarity of at least 0_80`() {
+        val repository = FaceAuthRepository(FakeSettingsStore())
+        val enrolled = vectorWithCosine(1f)
+        repository.enroll("Owner", enrolled)
+        repository.setFaceAuthEnabled(true)
+
+        val gate = FaceAuthGate(repository.currentConfig)
+
+        assertTrue(gate.isGestureAllowed(frame(vectorWithCosine(0.81f), 0L)))
         assertEquals(FaceAuthState.AUTHORIZED, gate.state)
 
-        assertTrue(gate.isGestureAllowed(FaceSignals(faceFound = false)))
-
-        assertFalse(gate.isGestureAllowed(frame(different)))
-        assertFalse(gate.isGestureAllowed(frame(different)))
-        assertFalse(gate.isGestureAllowed(frame(different)))
+        // Immediately blocks frames below 0.80f, and relocks state after > 400 ms.
+        assertFalse(gate.isGestureAllowed(frame(vectorWithCosine(0.79f), 100L)))
+        assertFalse(gate.isGestureAllowed(frame(vectorWithCosine(0.79f), 501L)))
         assertEquals(FaceAuthState.UNAUTHORIZED, gate.state)
     }
 
     @Test
+    fun `gate fails closed when faceAuthEnabled is true with no enrolled profiles`() {
+        val gate = FaceAuthGate(
+            FaceAuthConfig(
+                faceAuthEnabled = true,
+                enrolledProfiles = emptyList()
+            )
+        )
+
+        assertEquals(FaceAuthState.UNAUTHORIZED, gate.state)
+        assertFalse(gate.isGestureAllowed(frame(vectorWithCosine(1f), 0L)))
+        assertEquals(FaceAuthState.UNAUTHORIZED, gate.state)
+    }
+
+    @Test
+    fun `deleting all profiles disables face auth across persistence`() {
+        val store = FakeSettingsStore()
+        val repository = FaceAuthRepository(store)
+        val admin = repository.enroll("Admin", vectorWithCosine(1f), createdAt = 100L)!!
+        val guest = repository.enroll("Guest", vectorWithCosine(0.5f), createdAt = 200L)!!
+        repository.setFaceAuthEnabled(true)
+
+        assertTrue(repository.deleteFace(guest.id))
+        assertTrue(repository.faceAuthEnabled)
+        assertEquals(listOf(admin.id), repository.enrolledProfiles.map { it.id })
+
+        assertTrue(repository.deleteFace(admin.id))
+        assertFalse(repository.faceAuthEnabled)
+        assertTrue(repository.enrolledProfiles.isEmpty())
+
+        val reloaded = FaceAuthRepository(store)
+        assertFalse(reloaded.faceAuthEnabled)
+        assertTrue(reloaded.enrolledProfiles.isEmpty())
+    }
+
+    @Test
+    fun `unrecognized face blocks every frame and locks after 400 ms`() {
+        val repository = FaceAuthRepository(FakeSettingsStore())
+        val owner = vectorWithCosine(1f)
+        val stranger = vectorWithCosine(0.2f)
+        repository.enroll("Owner", owner)
+        repository.setFaceAuthEnabled(true)
+
+        val gate = FaceAuthGate(repository.currentConfig)
+        assertTrue(gate.isGestureAllowed(frame(owner, 0L)))
+        assertEquals(FaceAuthState.AUTHORIZED, gate.state)
+
+        assertFalse(gate.isGestureAllowed(frame(stranger, 100L)))
+        assertFalse(gate.isGestureAllowed(frame(stranger, 300L)))
+        assertEquals(
+            "Gesture must be blocked even during the short state debounce",
+            FaceAuthState.AUTHORIZED,
+            gate.state
+        )
+        assertNull(gate.matchedProfile)
+
+        assertFalse(gate.isGestureAllowed(frame(stranger, 500L)))
+        assertEquals(FaceAuthState.UNAUTHORIZED, gate.state)
+    }
+
+    @Test
+    fun `missing face locks immediately`() {
+        val repository = FaceAuthRepository(FakeSettingsStore())
+        val owner = vectorWithCosine(1f)
+        repository.enroll("Owner", owner)
+        repository.setFaceAuthEnabled(true)
+
+        val gate = FaceAuthGate(repository.currentConfig)
+        assertTrue(gate.isGestureAllowed(frame(owner, 0L)))
+
+        assertFalse(
+            gate.isGestureAllowed(FaceSignals(faceFound = false, timestampMs = 100L))
+        )
+        assertEquals(FaceAuthState.UNAUTHORIZED, gate.state)
+        assertNull(gate.matchedProfile)
+    }
+
+    @Test
     fun `gate allows all frames when restriction is off`() {
-        val gate = FaceAuthGate(FaceAuthConfig(enabled = false))
+        val gate = FaceAuthGate(FaceAuthConfig(faceAuthEnabled = false))
 
         assertTrue(gate.isGestureAllowed(FaceSignals(faceFound = true)))
         assertEquals(FaceAuthState.DISABLED, gate.state)
     }
 
-    private fun constantSignature(value: Float): FloatArray = FloatArray(16) { value }
+    private fun frame(embedding: FloatArray, timestampMs: Long) = FaceSignals(
+        faceFound = true,
+        signature = embedding,
+        timestampMs = timestampMs
+    )
+
+    /** Unit vector whose cosine similarity with [1, 0, 0, ...] is [cosine]. */
+    private fun vectorWithCosine(cosine: Float): FloatArray {
+        val perpendicular = sqrt((1f - cosine * cosine).coerceAtLeast(0f))
+        return floatArrayOf(cosine, perpendicular) + FloatArray(14)
+    }
 }

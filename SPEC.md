@@ -19,7 +19,7 @@ Vision: control any Android app hands-free with face and head gestures, started 
 ## Phase 2 — Head gestures
 - [x] Head pose (yaw, pitch, roll) from transformation matrix
 - [x] HEAD_LEFT → SWIPE_LEFT, HEAD_RIGHT → SWIPE_RIGHT (fire immediately after 80 ms hold, no return required)
-- [x] NOD_DOWN → SCROLL_UP (positive pitch, 80 ms hold)
+- [x] CHEEK_PUFF → SCROLL_UP (previous reel; posture-immune, `cheekPuff ≥ 0.55` for 80 ms, re-arm below 0.25; head pitch ignored)
 - [x] Bubble lifecycle control: stay hidden when Accessibility Service is first enabled, show only when turned ON inside MainActivity, and auto-hide + stop camera on `onTaskRemoved`
 - [x] Unit tests for each detector
 
@@ -50,17 +50,27 @@ Vision: control any Android app hands-free with face and head gestures, started 
 
 **Done when:** gestures only trigger when an enrolled user's face is recognized, and unrecognized faces are ignored.
 
-## Phase 4 — Polish & battery
-- [ ] ~15 fps cap, GPU delegate with CPU fallback
-- [ ] Auto-pause on screen off; NO_FACE bubble state after 3 s without a face
-- [ ] Bubble snaps to screen edge, small/semi-transparent when idle, long-press = quick settings
+## Phase 4 — Adaptive Material 3 UI/UX redesign
+- [x] Light/Dark/System theme toggle in the header, persisted in SharedPreferences
+- [x] Exact DESIGN.md colour + typography tokens with 24–28dp squircle cards and 1px borders
+- [x] Three-tab floating pill navigation with animated sliding active indicator
+- [x] Critically damped spring animations for tab transitions, accordions and power scaling
+- [x] Bubble state visuals: Emerald ON, Slate PAUSE, Amber LOCKED/NO_FACE
+- [x] Control / Gestures / Security screens wired to existing repositories and service status
 - [ ] Optional per-app profiles (e.g. different mapping for YouTube vs a PDF reader)
-- [ ] Onboarding flow with clear camera + accessibility disclosure
+- [x] Onboarding flow with clear camera + accessibility disclosure
+
+**Done when:** the app has a polished adaptive Material 3 UI with persistent theme selection and fluid, non-bouncy transitions.
+
+## Phase 4.5 — Battery & overlay polish
+- [x] ~15 fps cap, GPU delegate with CPU fallback
+- [x] Auto-pause on screen off; NO_FACE bubble state after 3 s without a face
+- [x] Bubble snaps to screen edge, small/semi-transparent when idle, long-press = quick settings
 
 **Done when:** 30 minutes of reels use is smooth and battery drain is acceptable.
 
 ## Phase 5 — Release
-- [ ] App icon, name, privacy policy (camera data processed on-device, never stored or sent)
+- [x] App icon, name, privacy policy (camera data processed on-device, never stored or sent)
 - [ ] Play Store Accessibility API declaration + demo video
 - [ ] Signed release build, internal testing track
 
